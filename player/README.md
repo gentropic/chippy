@@ -176,16 +176,17 @@ Mistereo is a pocket field stereonet (`../stereonet/`), and she works as one. Wi
 **Use me as a stereonet**, or send `{"cmd": "stereonet"}` on the pipe. Her window grows and she turns to face you, drawn
 live with Direct3D 11 (`../stereonet/live/snlive.c`, linked in).
 
-- **Inside the net, click to plot.** The tools are on the right-click menu, or keys 1-5:
-  1. a line or pole;
-  2. a plane, by clicking its pole;
-  3. a plane through two points;
-  4. a great-circle arc between two points;
-  5. a small circle: its axis, then a point on it.
-- **The rim around the net turns it**, as on the real thing, to bring points onto one great circle. **N** turns it back.
-  The board outside moves the window.
-- The readout shows the trend and plunge under the cursor (for the pole tool, the plane too). Ctrl+Z undoes, the menu
-  clears the acetate and sets the size (420, 560 or 720 px), **Enter** submits and **Esc** closes.
+It works like the real thing: you turn the net under the acetate and trace along it.
+
+- **Turning the net is the main control**: the mouse wheel (1° a notch, 10° with Shift), the arrow keys, or drag the rim
+  around it. **N** turns it back to north. The board outside moves the window.
+- **Click**: a point (a line or a pole).
+- **Drag**: trace an arc along the net's great circle through where you pressed, following the printed net in its current
+  rotation. **Shift+drag**: along its small circle instead.
+- **Ctrl- or Alt-click**: the net's whole great circle through that point. **Ctrl/Alt+Shift-click**: its whole small circle.
+- The readout shows the net's turn, and under the cursor the trend/plunge and the great circle you're on (dip direction/
+  dip). Ctrl+Z undoes; the menu clears the acetate and sets the size. The size follows hers: 1.3x, 1.6x or 2x her sprite at
+  Chippy's current scale. **Enter** submits, **Esc** closes.
 - Curves that cross the primitive wrap to the other side, as on paper (Schmidt net: equal-area, lower hemisphere).
 
 From the pipe it can open with data already plotted, and it replies when the window closes:
@@ -196,7 +197,8 @@ From the pipe it can open with data already plotted, and it replies when the win
 ```json
 {"submitted": true, "plot": {"net": "schmidt (equal-area, lower hemisphere)", "net_turn_deg": 0.0,
  "lines": [{"trend": 120.0, "plunge": 40.0}, ...], "planes": [{"dip_direction": 60.0, "dip": 30.0}],
- "arcs": [{"from": {...}, "to": {...}, "angle": 86.5}], "small_circles": [{"axis": {...}, "half_angle": 27.6}]}}
+ "arcs": [{"from": {...}, "to": {...}, "angle": 86.5}], "small_circles": [{"axis": {...}, "half_angle": 27.6}],
+ "small_circle_arcs": [{"axis": {...}, "half_angle": 74.9, "turned": -23.3}]}}
 ```
 
 Started from the menu, the plot goes to the clipboard as JSON instead. `../stereonet/live/out/snlive.exe --tool [--out

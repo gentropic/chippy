@@ -161,15 +161,17 @@ void sn_up(void);
 int sn_menu(HWND h);
 int sn_key(WPARAM wp);
 void sn_end(void);
+void sn_wheel(int delta, int shift);
 /* a live mode takes over the window (Mr Variogram's fit, Mistereo's stereonet); both answer through the same path */
 typedef struct {
     const char *(*begin)(HWND, int, wchar_t **); void (*size)(int *, int *); const char *(*frame)(BYTE *, int, int, int *);
     int (*hit)(int, int); int (*hot)(void); void (*down)(HWND, int, int); void (*move)(int, int); void (*up)(void);
     int (*menu)(HWND); int (*key)(WPARAM); void (*end)(void);
     const char *event, *result;   /* the event it raises, the reply's key for what was submitted */
+    void (*wheel)(int, int);      /* the mouse wheel, or NULL */
 } LiveOps;
-static const LiveOps LIVE_FIT = {vg_begin, vg_size, vg_frame, vg_hit, vg_hot, vg_down, vg_move, vg_up, vg_menu, vg_key, vg_end, "fit", "fit"};
-static const LiveOps LIVE_SN = {sn_begin, sn_size, sn_frame, sn_hit, sn_hot, sn_down, sn_move, sn_up, sn_menu, sn_key, sn_end, "stereonet", "plot"};
+static const LiveOps LIVE_FIT = {vg_begin, vg_size, vg_frame, vg_hit, vg_hot, vg_down, vg_move, vg_up, vg_menu, vg_key, vg_end, "fit", "fit", NULL};
+static const LiveOps LIVE_SN = {sn_begin, sn_size, sn_frame, sn_hit, sn_hot, sn_down, sn_move, sn_up, sn_menu, sn_key, sn_end, "stereonet", "plot", sn_wheel};
 static const LiveOps *live = &LIVE_FIT;
 
 static void die(const char *msg) { MessageBoxA(NULL, msg, "chippy", MB_ICONERROR); ExitProcess(1); }
@@ -2835,6 +2837,8 @@ static int fit_msg(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res) {   /* 
     case WM_LBUTTONDOWN: live->down(h, GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 1;
     case WM_MOUSEMOVE: live->move(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 1;
     case WM_LBUTTONUP: live->up(); return 1;
+    case WM_MOUSEWHEEL: if (!live->wheel) return 0; live->wheel(GET_WHEEL_DELTA_WPARAM(wp), (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) != 0); return 1;
+    case WM_SYSKEYDOWN: case WM_SYSKEYUP: if (live == &LIVE_SN && wp == VK_MENU) return 1; return 0;   /* Alt-click is hers */
     case WM_LBUTTONDBLCLK: case WM_NCLBUTTONDBLCLK: return 1;
     case WM_RBUTTONUP: case WM_NCRBUTTONUP: done = live->menu(h); break;
     case WM_KEYDOWN: done = live->key(wp); break;
@@ -2972,7 +2976,7 @@ static const char *stereonet_start(JV *req, const Pending *pending) {
     DeleteFileW(fitOut);
     n = _snwprintf(cmd, 32767, L"stereonet --out \"%s\"", fitOut);
     k = !size ? 1 : size->t == J_NUM ? (int)size->num : size->t == J_STR ? (!_stricmp(size->str, "small") ? 0 : !_stricmp(size->str, "large") ? 2 : 1) : 1;
-    n += _snwprintf(cmd + n, 32767 - n, L" --size %d", k < 0 ? 0 : k > 2 ? 2 : k);
+    n += _snwprintf(cmd + n, 32767 - n, L" --size %d --scale %d", k < 0 ? 0 : k > 2 ? 2 : k, scale);   /* her current size: the tool grows from it */
     for (k = 0; k < 2; k++) {
         JV *arr = k ? planes : lines;
         if (!arr) continue;
