@@ -80,6 +80,96 @@ written to `chippy.ini` by changing something else.
 The last character used and the known list persist in `chippy.ini`. `--char` still wins for that run.
 A manifest counts when its first line is `CHAR` and its `.pak` (or `.bmp`) sprites sit beside it. An optional `NAME` line gives the character's display name (`NAME Mr Variogram`); otherwise it's the file name, capitalised.
 
+## Mr Variogram's fit mode: fit a variogram by hand
+
+Mr Variogram's body is a variogram model, so he can fit one. Hand Chippy an experimental variogram and the window
+turns into the fit: the window grows (its bottom-right corner stays put), Mr Variogram is drawn live with Direct3D 11
+instead of from his sprites, the lags are his blue dots, and he starts autofitted. You drag him until the fit looks
+right and submit; the window goes back to the character and the result comes back as JSON.
+
+```bat
+chippyc.exe --send "{\"cmd\":\"fit\",\"csv\":\"C:\\data\\cu.var.csv\",\"structures\":2}"
+```
+
+or, from an agent, the MCP tool's `{"cmd": "fit", "csv": "C:\\data\\cu.var.csv", "structures": 2}` (see *Built in: `--send`
+and `--mcp`* below). The CSV is
+`lag,gamma[,pairs]`, one lag per row, at least 3 rows (a header row is fine). `data` [[lag, gamma, pairs], ...] works
+instead of a file. Pairs weight the autofit; they default to 1.
+
+**What you see.** The dots are the experimental values. His body is the model: his foot sits at the nugget (a nugget of
+0 lies on the floor, and the floor shadow shows how far up he starts); each structure has a joint on his body at its
+range, at the height of its sill. With 2 or 3 nested structures, the other structures show as faint ghosts of him, so
+you can see each one's share. A readout at the bottom-left gives the numbers as you drag. His eyes follow the cursor.
+
+**Handles.**
+- **His foot:** drag up or down to change the nugget.
+- **A joint:** drag across to change that structure's range, up or down for its sill. The handle you grab doesn't jump to
+  the cursor.
+- **Right-click** (the menu applies to the structure you last pointed at):
+  - the model: *Spherical*, *Exponential*, *Gaussian*. Switching doesn't refit, so your adjustments stay.
+  - *Lock this sill*, *Lock the nugget*, *Lock the total sill*. A lock holds through dragging and autofit.
+  - *Add a structure* / *Remove structure N* (1 to 3, plus the nugget).
+  - *Autofit (try every model)* or *Autofit these models*.
+  - *Submit* and *Close*.
+- **Keys:** **Enter** submits, **Esc** closes without.
+
+**The autofit** is weighted least squares with Cressie's weights (pairs / γ²): non-negative nugget and sills, and the
+ranges searched on a grid (finer for one structure, coarser for three). It respects the locks. *Try every model* tries
+every combination of models (up to 27 for three structures); *these models* keeps each structure's model.
+
+**Locks from the start.** `lock` opens with values fixed and the rest autofitted:
+```json
+{"cmd": "fit", "csv": "cu.var.csv", "structures": 2, "lock": {"nugget": 0.1, "sills": [null, 0.6], "total_sill": 1.0}}
+```
+`total_sill` fixes nugget + sills, typically the data variance. The free parts share what's left. Dragging one gives to,
+or takes from, the others in proportion, and stops when they run out.
+
+**Anisotropy: three Mr Variograms.** Pass `directions` [major, semi-major, minor] instead of `csv`, each a path or data,
+with an optional `rotation` [azimuth, dip, rake]. The window shows three panels, red, green and blue, one per
+direction. They share one nugget and the structures' models and sills (geometric anisotropy). Each structure has its own
+range in each direction, and you drag it in that direction's panel. The autofit fits all three together. The rotation is
+not used in the fit; it's passed through to the result.
+
+**The answer.** When the window closes, the pipe replies `{"submitted": true, "fit": {...}}`, or
+`{"submitted": false}` if you closed it without submitting, and the player raises a `fit` event. The fit:
+
+```json
+{"nugget": 0.1,
+ "structures": [{"model": "spherical", "sill": 0.35, "range": 40},
+                {"model": "exponential", "sill": 0.55, "range": 180}],
+ "total_sill": 1.0,
+ "experimental": [{"lag": 10, "gamma": 0.31, "pairs": 512}, ...]}
+```
+
+With `directions`, each structure has `ranges` [major, semi, minor] instead of `range`, and the fit adds `directions`
+(and `rotation` if given); `experimental` is then one list per direction. Ranges are practical ranges: the exponential
+and Gaussian models reach 95 % of their sill there (the 3 in their exponents). Only one fit runs at a time; a second gets an error ("a fit is already open"). If
+Direct3D 11 can't start, the reply is `{"submitted": false, "error": ...}` and Chippy carries on as before.
+
+**Standalone.** The renderer is also its own program, `../variogram/live/vglive.exe`. It takes the same options:
+
+```bat
+vglive.exe --fit cu.var.csv [--structures 2] [--out result.json] [--at X,Y]
+vglive.exe --aniso major.csv semi.csv minor.csv [--rotation 30,0,0]
+vglive.exe --fit cu.var.csv --set-nugget 0.1 --set-sill 2=0.6 --lock nugget --lock 2 --refit
+vglive.exe --fit cu.var.csv --set-total 1.0 --refit
+```
+
+Exit code 0 means submitted (the JSON is in `--out`, else `<csv>.fit.json`), 1 means closed without.
+`../variogram/live/samples/` has test variograms: single, nested, and the three anisotropy directions.
+
+**Cost.** A frame is drawn only when something changes: a drag, the hover, the model, or a change in where his eyes
+point. A window left open uses no GPU and next to no CPU. Shaders are compiled once and cached under
+`%LOCALAPPDATA%\chippy\shaders\`.
+
+## Live Chip (prototype)
+
+`vglive.exe --chip [dir]` draws Chip live with the same renderer: physically based steel, rubber grip and sandstone,
+lit by the studio environment of his Blender renders, pre-blurred the way GGX blurs it. The smudges on the steel come
+from roughness noise, as they do in Cycles. It reads `chip-rest.mesh` and `studio.env`, which `../chip/live/bake.py`
+writes. For now he only rests and follows the cursor with his eyes. The pre-rendered `.pak` sets stay the default for
+both characters.
+
 ## Driving Chippy from the command line
 
 A second `chippy.exe` is just a client of the running one's pipe (below):
@@ -122,6 +212,7 @@ waits and `%ERRORLEVEL%` is the index); `chippy.exe --choose` works too where th
 | `stream` | `text` | appends to the huge balloon (opens it): `mode`, `length` |
 | `tip` | `text`, `title`, `tip_id` (not `id`: that's the request's) | **when closed:** `shown`, `tip_id`, `closed` (ok, dismissed, interrupted), `dont_show`; or `shown: false, suppressed: true` for a ticked-away id |
 | `example` | `index` (0 = the first entry of the right-click "Say something" menu) | `index`. The menu shows one of each balloon: two questions (pick an answer and he replies), two lines in a balloon sized to the whole text, and a "Did you know?" tip |
+| `fit` | `data` [[lag, gamma, pairs], ...] (or objects with those keys; at least 3) or `csv` (a path), or `directions` [major, semi-major, minor] (each data or a path) with optional `rotation` [azimuth, dip, rake] for the anisotropy mode (three Mr Variograms: one nugget, shared structures and sills, a range per direction); `structures` (1-3, default 1); `lock` {nugget: x, sills: [x or null, ...], total_sill: x} opens with those values fixed (total_sill: nugget + sills is fixed and the free parts share it, e.g. the data variance) and the rest autofitted (the window's menu can unlock them) | **when the window closes:** `submitted`, and `fit` {nugget, structures [{model, sill, range}], total_sill, experimental}. This window becomes the fit: it grows (its bottom-right corner stays) and shows Mr Variogram drawn live with Direct3D (`../variogram/live/vglive.c`, linked in), autofitted; the person drags to adjust and submits (Enter / right-click) or closes (Esc), then the window goes back to the character |
 | `balloon` | `mode` (classic / huge: what plain `say` uses), `cols`, `rows` (huge size in characters, default 100 × 30), `mono` (Consolas, default true), `lines` (classic page height; default the ACS's) | the settings |
 | `close` | — | closes every balloon (a waiting `choose`/`ask` gets its "dismissed" reply) |
 | `choose` | `question`, `options` [..], `input` (a text box), `timeout` (s), `cancel` (default true: a Cancel line) | **when the person picks / dismisses:** `index` (1-based; 0 = dismissed, Cancel or timeout), `text`, `input` |
@@ -136,7 +227,7 @@ waits and `%ERRORLEVEL%` is the index); `chippy.exe --choose` works too where th
 | `subscribe` | `events`: a name, a list, or omitted for all | `events` |
 | `quit` | — | replies, then Hide and exit |
 
-**Events:** `clicked` (the person clicked Chippy) · `search` {text} (submitted the search balloon) ·
+**Events:** `fit` {submitted} (a fit window closed) · `clicked` (the person clicked Chippy) · `search` {text} (submitted the search balloon) ·
 `choice` {index, text, input?} · `dismissed` {balloon: choose / ask / huge} · `animation_done` {name} ·
 `said` {pages, how} (a classic speech balloon finished) · `tip` {tip_id, closed, dont_show}.
 One question at a time: a new `choose` dismisses the pending one (its asker gets index 0); if an

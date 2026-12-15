@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Chippy on the web</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body{margin:0;font:15px/1.5 system-ui,sans-serif;background:#f3f1ec;color:#222}
+  main{max-width:720px;margin:40px auto;padding:0 20px}
+  h1{font-size:28px;margin-bottom:4px} .sub{color:#666;margin-top:0}
+  button{font:inherit;padding:5px 12px;margin:3px 4px 3px 0;cursor:pointer}
+  code{background:#e6e2d8;padding:1px 4px;border-radius:3px}
+</style>
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.170.0/build/three.module.js",
+ "three/addons/":"https://unpkg.com/three@0.170.0/examples/jsm/"}}</script>
+</head><body><main>
+<h1>Chippy, on the web</h1>
+<p class="sub">A desk assistant in the spirit of the old Office assistants, drawn live in your browser.</p>
+<p>He's in the bottom-right corner. Drag him around; right-click him for animations, sound and idles. In Chrome or Edge,
+<b>Pop out</b> puts him in a small window that stays on top of your other apps.</p>
+<p>
+  <button id="say">Say something</button>
+  <button id="ask">Ask a question</button>
+  <button id="tip">A tip</button>
+  <button id="wave">Wave</button>
+  <button id="techy">GetTechy</button>
+  <button id="wiz">GetWizardy</button>
+  <button id="pop">Pop out</button>
+</p>
+<p id="out"></p>
+<p>Scripts on the page drive him with <code>chippy.say(text)</code>, <code>chippy.choose(question, options)</code>,
+<code>chippy.tip(text)</code>, <code>chippy.animate(name)</code>.</p>
+
+<h2>Mr Variogram fits variograms</h2>
+<p>His body is a variogram model, so in the Windows app he can fit one. Give Chippy an experimental variogram (a CSV of
+lag, gamma and pairs) and his window becomes the fit. The lags are his blue dots, his foot is the nugget, and each structure
+has a joint at its range and sill. He starts autofitted (weighted least squares); you drag him until the fit looks right,
+then press Enter or right-click › Submit. The model comes back as JSON.</p>
+<ul>
+  <li>Up to three nested structures plus the nugget. Spherical, exponential or Gaussian, switched from the right-click menu.</li>
+  <li>Locks: a structure's sill, the nugget, or the total sill (for example the data variance; the free parts share it).</li>
+  <li>Anisotropy: three of him, red, green and blue, for the major, semi-major and minor directions. They share the nugget and
+  sills, and each direction has its own ranges.</li>
+  <li>Drive it from scripts or agents: <code>chippyc.exe --send '{"cmd":"fit","csv":"cu.var.csv","structures":2}'</code>, or
+  the built-in MCP server (<code>chippyc.exe --mcp</code>).</li>
+</ul>
+<p>The fitting mode is in the Windows app only for now. Details are in the
+<a href="https://github.com/gentropic/chippy/blob/main/player/README.md">player's README</a>.</p>
+</main>
+<script type="module">
+import { Chippy } from './chippy-web.js';
+const chippy = window.chippy = await Chippy.create({ character: 'variogram' });
+const out = s => document.getElementById('out').textContent = s;
+chippy.onClick = () => chippy.say("Hi! I'm Mr Variogram. Right-click me for more.");
+document.getElementById('say').onclick = () => chippy.say("It looks like you're writing a letter. I'll be over here if you need me.");
+document.getElementById('ask').onclick = async () => { const r = await chippy.choose("It looks like you're looking for a drill hole. Would you like help?",
+  ['Get help finding the drill hole', 'Just look for it without help']); out(r.index ? 'You picked: ' + r.text : 'Dismissed.'); };
+document.getElementById('tip').onclick = () => chippy.tip('Right-click me to pick an animation, or pop me out so I stay on top.');
+document.getElementById('wave').onclick = () => chippy.animate('Wave');
+document.getElementById('techy').onclick = () => chippy.animate('GetTechy');
+document.getElementById('wiz').onclick = () => chippy.animate('GetWizardy');
+document.getElementById('pop').onclick = async () => { if (!(await chippy.popOut())) out('Pop-out needs Chrome or Edge (Document Picture-in-Picture).'); };
+</script></body></html>

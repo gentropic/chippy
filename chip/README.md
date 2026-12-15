@@ -19,7 +19,7 @@ On the desktop, in the native Agent player from `../player/`. Export once from t
 chippy.exe": about 10 s), then:
 
 ```
-..\player\out\chippy.exe --new --char C:\path\to\lab\fun\chip\out\chip.txt
+..\player\out\chippy.exe --new --char C:\path\to\chippy\chip\out\chip.txt
 ```
 
 The player's control pipe, `chippy-ctl` and the MCP server all work with Chip unchanged. For example:

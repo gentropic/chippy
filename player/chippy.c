@@ -27,6 +27,7 @@
 #include <windows.h>
 #include <wincodec.h>
 #include <shellapi.h>
+#include <windowsx.h>
 #include <commdlg.h>
 #include <mmsystem.h>
 #include <sddl.h>
@@ -133,6 +134,21 @@ static const char *idleNames[] = {"off", "normal", "lively"};
 #define T_QUITGUARD 4
 #define T_SAYWORD 5
 #define T_SAYHIDE 6
+#define T_FITFRAME 9                /* the live fit's frames (Mr Variogram drawn with Direct3D; see fit_start) */
+static int fitLive;                 /* a fit is on screen: this window shows it instead of the sprites */
+static int fit_msg(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res);
+/* the live renderer (..\variogram\live\vglive.c, built with VG_EMBED) */
+const char *vg_begin(HWND h, int argc, wchar_t **argv);
+void vg_size(int *w, int *h);
+const char *vg_frame(BYTE *buf, int cx, int cy, int *drawn);
+int vg_hit(int x, int y);
+int vg_hot(void);
+void vg_down(HWND h, int x, int y);
+void vg_move(int x, int y);
+void vg_up(void);
+int vg_menu(HWND h);
+int vg_key(WPARAM wp);
+void vg_end(void);
 
 static void die(const char *msg) { MessageBoxA(NULL, msg, "chippy", MB_ICONERROR); ExitProcess(1); }
 static int px(int n) { return MulDiv(n, g_dpi, 96); }
@@ -518,7 +534,7 @@ static double jnum(JV *v, double dflt) { return v && (v->t == J_NUM || v->t == J
 #define MAXSLOTS 8
 enum { S_FREE, S_LISTEN, S_CONN };
 enum { EV_ALL = 127 };
-static const char *evNames[] = {"clicked", "search", "choice", "dismissed", "animation_done", "said", "tip", NULL};
+static const char *evNames[] = {"clicked", "search", "choice", "dismissed", "animation_done", "said", "tip", "fit", NULL};
 typedef struct {
     HANDLE h, ev;
     OVERLAPPED ov;
@@ -756,6 +772,7 @@ static void make_dib(void) {
 }
 
 static void draw_cell(int cx, int cy) {
+    if (fitLive) return;   /* the window shows the fit; the sprites wait */
     int w = SW, h = SH, k = scale / density, x, y, idx = cx < 0 ? -1 : (cy / H) * cellCols + cx / W;
     POINT src = {0, 0};
     SIZE sz;
@@ -2602,6 +2619,7 @@ static void context_menu(int x, int y) {
 }
 
 static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    { LRESULT r; if (fitLive && fit_msg(h, msg, wp, lp, &r)) return r; }
     switch (msg) {
     case WM_TIMER:
         if (wp == T_FRAME) step();
@@ -2684,6 +2702,192 @@ static void move_corner(const char *where) {
     x = strstr(where, "left") ? work.left + m : work.right - w - m;
     y = strstr(where, "top") ? work.top + m : work.bottom - h - m;
     SetWindowPos(hwnd, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+
+/* ---------------------------------------------------------------- fit: Mr Variogram's live fit, in this window */
+/* {"cmd":"fit", "data":[[lag,gamma,pairs],...] or [{"lag","gamma","pairs"},...] | "csv":"path" | "directions":[3 of those],
+   "rotation":[az,dip,rake], "structures":1-3, "lock":{nugget, sills, total_sill}}: this window grows (its bottom-right corner
+   stays) and shows Mr Variogram drawn live with the data, autofitted; the person drags to adjust and submits (Enter or
+   right-click) or closes (Esc). Then the window shrinks back to the character, and the reply: {"submitted":true,"fit":
+   {nugget, structures:[{model,sill,range|ranges}], total_sill, experimental, ...}} or {"submitted":false}. One at a time. */
+static Pending fitPending = {-1, ""};
+static WCHAR fitOut[MAX_PATH], fitCsv[3][MAX_PATH];
+static int fitTempCsv, fitNCsv, fitW, fitH;
+static RECT fitPrev;                 /* the character's window, to go back to */
+static HDC fitDC;
+static HBITMAP fitBmp;
+static BYTE *fitBits;
+
+static int fit_write_csv(JV *data, const WCHAR *path) {   /* [[lag, gamma, pairs], ...] or [{lag, gamma, pairs}, ...] -> a CSV */
+    FILE *f;
+    int i;
+    if (!data || data->t != J_ARR || data->n < 3 || !(f = _wfopen(path, L"w"))) return 0;
+    fprintf(f, "lag,gamma,pairs\n");
+    for (i = 0; i < data->n; i++) {
+        JV *row = &data->items[i];
+        double lag, gam, pairs;
+        if (row->t == J_ARR && row->n >= 2) { lag = jnum(&row->items[0], 0); gam = jnum(&row->items[1], 0); pairs = row->n > 2 ? jnum(&row->items[2], 1) : 1; }
+        else { lag = jnum(jget(row, "lag"), 0); gam = jnum(jget(row, "gamma"), 0); pairs = jnum(jget(row, "pairs"), 1); }
+        fprintf(f, "%.10g,%.10g,%.10g\n", lag, gam, pairs);
+    }
+    fclose(f);
+    return 1;
+}
+
+static const char *fitError;   /* set when the renderer failed mid-fit */
+static void fit_end(int submittedOk);
+
+static void fit_present(void) {
+    POINT cur, src = {0, 0};
+    RECT r;
+    SIZE sz;
+    BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    GetCursorPos(&cur); GetWindowRect(hwnd, &r);
+    int drawn;
+    if ((fitError = vg_frame(fitBits, cur.x - r.left, cur.y - r.top, &drawn)) != NULL) { fit_end(0); return; }   /* the GPU went away: give up this fit */
+    if (!drawn) return;   /* nothing changed: the window keeps its last frame */
+    sz.cx = fitW; sz.cy = fitH;
+    UpdateLayeredWindow(hwnd, NULL, NULL, &sz, fitDC, &src, 0, &bf, ULW_ALPHA);
+}
+
+static void fit_end(int submittedOk) {   /* back to the character, then the reply */
+    Buf r = {0};
+    char *json = NULL, *c;
+    vg_end();
+    KillTimer(hwnd, T_FITFRAME);
+    fitLive = 0;
+    if (fitBmp) { DeleteObject(fitBmp); fitBmp = NULL; }
+    if (fitDC) { DeleteDC(fitDC); fitDC = NULL; }
+    SetWindowPos(hwnd, NULL, fitPrev.left, fitPrev.top, fitPrev.right - fitPrev.left, fitPrev.bottom - fitPrev.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    make_dib();
+    cur = -1; pending = -1; exiting = 0; holding = 0; curIsIdle = 0;
+    { int a = find_anim(submittedOk ? "Congratulate" : "RestPose"); if (a < 0) a = find_anim("RestPose"); draw_cell(-1, -1); if (a >= 0) play(a); }
+    if (submittedOk) {
+        char path8[MAX_PATH * 3];
+        DWORD n = 0;
+        WideCharToMultiByte(CP_ACP, 0, fitOut, -1, path8, sizeof path8, NULL, NULL);
+        json = (char *)readfile(path8, &n);
+        if (json) { json = (char *)realloc(json, n + 1); json[n] = 0; }
+    }
+    if (json) {
+        for (c = json; *c; c++) if (*c == '\r' || *c == '\n') *c = ' ';   /* one line on the pipe */
+        b_puts(&r, "{\"submitted\":true,\"fit\":"); b_puts(&r, json); b_puts(&r, "}");
+        free(json);
+    } else if (fitError) { b_puts(&r, "{\"submitted\":false,\"error\":"); b_jstr8(&r, fitError); b_puts(&r, "}"); }
+    else b_puts(&r, "{\"submitted\":false}");
+    fitError = NULL;
+    emit_event("fit", strstr(r.s, "\"submitted\":true") ? "\"submitted\":true" : "\"submitted\":false");
+    pending_ok(&fitPending, r.s);
+    free(r.s);
+    DeleteFileW(fitOut);
+    if (fitTempCsv) { int i; for (i = 0; i < fitNCsv; i++) DeleteFileW(fitCsv[i]); }
+}
+
+static int fit_msg(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res) {   /* the window's input while a fit is on screen */
+    int done = -1;
+    *res = 0;
+    switch (msg) {
+    case WM_TIMER: if (wp != T_FITFRAME) return 0; fit_present(); return 1;
+    case WM_NCHITTEST: {
+        POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ScreenToClient(h, &pt);
+        *res = vg_hit(pt.x, pt.y) ? HTCLIENT : HTCAPTION;   /* elsewhere: drag the window */
+        return 1;
+    }
+    case WM_SETCURSOR: if (!vg_hot()) return 0; SetCursor(LoadCursor(NULL, IDC_SIZEALL)); *res = TRUE; return 1;
+    case WM_LBUTTONDOWN: vg_down(h, GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 1;
+    case WM_MOUSEMOVE: vg_move(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 1;
+    case WM_LBUTTONUP: vg_up(); return 1;
+    case WM_LBUTTONDBLCLK: case WM_NCLBUTTONDBLCLK: return 1;
+    case WM_RBUTTONUP: case WM_NCRBUTTONUP: done = vg_menu(h); break;
+    case WM_KEYDOWN: done = vg_key(wp); break;
+    default: return 0;
+    }
+    if (done == 1) fit_end(1); else if (done == 2) fit_end(0);   /* vglive.c: FIT_SUBMITTED = 1, FIT_CLOSED = 2 */
+    return 1;
+}
+
+static const char *fit_start(JV *req, const Pending *pending) {   /* NULL, or an error message */
+    JV *data = jget(req, "data"), *csv = jget(req, "csv"), *dirs = jget(req, "directions"), *rot = jget(req, "rotation"), *lock = jget(req, "lock");
+    WCHAR tmp[MAX_PATH], cmd[6 * MAX_PATH], extra[96] = L"", locks[256] = L"", **argv;
+    RECT r;
+    BITMAPINFO bi;
+    HDC screen;
+    const char *err;
+    int ns = (int)jnum(jget(req, "structures"), 1), i, argc;
+    if (fitLive) return "a fit is already open";
+    GetTempPathW(MAX_PATH, tmp);
+    _snwprintf(fitOut, MAX_PATH, L"%schippy-fit-%lu.json", tmp, GetCurrentProcessId());
+    DeleteFileW(fitOut);
+    fitTempCsv = 0; fitNCsv = 1;
+    if (dirs && dirs->t == J_ARR) {   /* anisotropy: three directional variograms (major, semi-major, minor), data or paths */
+        if (dirs->n != 3) return "directions needs three experimental variograms: major, semi-major, minor";
+        fitNCsv = 3;
+        for (i = 0; i < 3; i++) {
+            JV *it = &dirs->items[i];
+            if (it->t == J_STR) {
+                WCHAR wpath[MAX_PATH];
+                MultiByteToWideChar(CP_UTF8, 0, it->str, -1, wpath, MAX_PATH);
+                if (!GetFullPathNameW(wpath, MAX_PATH, fitCsv[i], NULL) || GetFileAttributesW(fitCsv[i]) == INVALID_FILE_ATTRIBUTES) return "directions: no such csv";
+            } else {
+                _snwprintf(fitCsv[i], MAX_PATH, L"%schippy-fit-%lu-%d.csv", tmp, GetCurrentProcessId(), i);
+                if (!fit_write_csv(it, fitCsv[i])) return "directions: each needs a csv path or at least 3 [lag, gamma, pairs] rows";
+                fitTempCsv = 1;
+            }
+        }
+        if (rot && rot->t == J_ARR && rot->n == 3)
+            _snwprintf(extra, 95, L" --rotation %g,%g,%g", jnum(&rot->items[0], 0), jnum(&rot->items[1], 0), jnum(&rot->items[2], 0));
+    } else if (csv && csv->t == J_STR) {
+        WCHAR wpath[MAX_PATH];
+        MultiByteToWideChar(CP_UTF8, 0, csv->str, -1, wpath, MAX_PATH);
+        if (!GetFullPathNameW(wpath, MAX_PATH, fitCsv[0], NULL) || GetFileAttributesW(fitCsv[0]) == INVALID_FILE_ATTRIBUTES) return "csv: no such file";
+    } else if (data && data->t == J_ARR && data->n >= 3) {
+        _snwprintf(fitCsv[0], MAX_PATH, L"%schippy-fit-%lu.csv", tmp, GetCurrentProcessId());
+        if (!fit_write_csv(data, fitCsv[0])) return "couldn't write the temporary csv";
+        fitTempCsv = 1;
+    } else return "fit needs data (a list of [lag, gamma, pairs], at least 3), csv (a path), or directions (three of those)";
+    if (lock && lock->t == J_OBJ) {   /* starting locks: it opens with these fixed and the rest fitted; its menu can undo them */
+        JV *ln = jget(lock, "nugget"), *ls = jget(lock, "sills"), *lt = jget(lock, "total_sill");
+        int n = 0;
+        if (lt && lt->t == J_NUM) n += _snwprintf(locks + n, 255 - n, L" --set-total %g", lt->num);   /* nugget + sills fixed; the free parts share it */
+        if (ln && ln->t == J_NUM) n += _snwprintf(locks + n, 255 - n, L" --set-nugget %g --lock nugget", ln->num);
+        if (ls && ls->t == J_ARR) for (i = 0; i < ls->n && i < 3; i++)
+            if (ls->items[i].t == J_NUM) n += _snwprintf(locks + n, 255 - n, L" --set-sill %d=%g --lock %d", i + 1, ls->items[i].num, i + 1);
+        if (n) wcsncat(locks, L" --refit", 255 - n);
+    }
+    if (fitNCsv == 3)   /* the renderer takes the same options as vglive.exe's command line */
+        _snwprintf(cmd, 6 * MAX_PATH, L"fit --aniso \"%s\" \"%s\" \"%s\" --out \"%s\" --structures %d%s%s", fitCsv[0], fitCsv[1], fitCsv[2],
+                   fitOut, ns < 1 ? 1 : ns > 3 ? 3 : ns, extra, locks);
+    else
+        _snwprintf(cmd, 6 * MAX_PATH, L"fit --fit \"%s\" --out \"%s\" --structures %d%s", fitCsv[0], fitOut, ns < 1 ? 1 : ns > 3 ? 3 : ns, locks);
+    argv = CommandLineToArgvW(cmd, &argc);
+    err = vg_begin(hwnd, argc - 1, argv + 1);
+    LocalFree(argv);
+    if (err) { if (fitTempCsv) for (i = 0; i < fitNCsv; i++) DeleteFileW(fitCsv[i]); return err; }
+    /* this window becomes the fit: balloons closed, the sprites paused, bigger (the bottom-right corner stays) */
+    say_hide(); ask_hide(); choose_dismiss(); tip_close(0);
+    KillTimer(hwnd, T_FRAME); KillTimer(hwnd, T_IDLE); KillTimer(hwnd, T_HOLD);
+    GetWindowRect(hwnd, &fitPrev);
+    vg_size(&fitW, &fitH);
+    screen = GetDC(NULL);
+    ZeroMemory(&bi, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = fitW; bi.bmiHeader.biHeight = -fitH;
+    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+    fitDC = CreateCompatibleDC(screen);
+    fitBmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, (void **)&fitBits, NULL, 0);
+    SelectObject(fitDC, fitBmp);
+    ReleaseDC(NULL, screen);
+    r = fitPrev;
+    { int x = r.right - fitW, y = r.bottom - fitH; if (x < 0) x = 0; if (y < 0) y = 0;
+      SetWindowPos(hwnd, NULL, x, y, fitW, fitH, SWP_NOZORDER | SWP_NOACTIVATE); }
+    fitLive = 1;
+    if (pending) fitPending = *pending;
+    fit_present();
+    if (!fitLive) return NULL;   /* the first frame failed: fit_end has replied already */
+    SetForegroundWindow(hwnd);   /* so Enter and Esc reach it */
+    SetTimer(hwnd, T_FITFRAME, 16, NULL);
+    return NULL;
 }
 
 static void pipe_command(int slot, const char *line) {
@@ -2841,6 +3045,10 @@ static void pipe_command(int slot, const char *line) {
             }
             b_puts(&res, "]}");
         }
+    } else if (!strcmp(cmd, "fit")) {
+        Pending p;
+        p.slot = slot; strcpy(p.id, id);
+        if ((err = fit_start(&req, &p)) == NULL) { jv_free(&req); return; }   /* replies when the window closes */
     } else if (!strcmp(cmd, "example")) {   /* the "Say something" menu's entries, by index */
         int i = (int)jnum(jget(&req, "index"), -1), n = 0;
         while (examples[n].label) n++;
@@ -2886,6 +3094,7 @@ static void slot_dropped(int i) {
     if (askPending.slot == i) { askPending.slot = -1; if (askWnd && IsWindowVisible(askWnd)) ShowWindow(askWnd, SW_HIDE); }
     if (sayPending.slot == i) sayPending.slot = -1;     /* the balloon keeps talking, nobody to tell */
     if (tipPending.slot == i) tipPending.slot = -1;
+    if (fitPending.slot == i) fitPending.slot = -1;          /* the window stays open; nobody to tell */
 }
 
 static int file_exists(const char *p) { return GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES; }
@@ -3078,6 +3287,10 @@ static const char *MCP_TOOL =
     "{cmd:character, name?} switch character (omit name to list); {cmd:idle, mode:off|normal|lively}; "
     "{cmd:corner, where:bottom-right|bottom-left|top-right|top-left}; {cmd:move, x, y}; {cmd:hide}; {cmd:show}; {cmd:close} (all balloons)\\n"
     "{cmd:balloon, mode?:classic|huge, cols?, rows?, mono?, lines?} balloon settings\\n"
+    "{cmd:fit, data:[[lag,gamma,pairs],...] | csv:path | directions:[major,semi,minor] (each data or a path; rotation?:[az,dip,rake]), structures?:1} "
+    "lock?:{nugget:x, sills:[x|null,...], total_sill:x} starts with those fixed (the person can unlock them), "
+    "opens Mr Variogram's variogram-fitting window (three of him for directions: geometric anisotropy; autofit, "
+    "the person drags to adjust and submits); waits: {submitted, fit:{nugget, structures:[{model,sill,range}], total_sill}}\\n"
     "{cmd:wait, seconds} pause; {cmd:launch} start Chippy if none is running (any command does that anyway). "
     "In texts, \\\\n is a line break.\","
     "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"commands\":{\"type\":\"array\",\"items\":{\"type\":\"object\","

@@ -39,6 +39,7 @@ Exit code 0 = all ok, 1 = a command failed, 2 = bad JSON.
 | `{"cmd":"animate","name":"Wave"}` | play an animation (Greeting, Wave, GetAttention, Congratulate, Thinking, Searching, Explain, GetTechy, GetArtsy, GetWizardy, ...; `status` lists them) |
 | `{"cmd":"character","name":"variogram"}` | switch character (`status` lists them) |
 | `{"cmd":"close"}` / `{"cmd":"hide"}` / `{"cmd":"show"}` | close balloons / send him away / bring him back |
+| `{"cmd":"fit","data":[[10,0.28,857],[25,0.44,772],...],"structures":1}` | Chippy turns into Mr Variogram's variogram-fitting view (his window grows, then goes back): autofits the experimental variogram (lag, gamma, pairs; or `"csv":"path"`), the user drags to adjust and submits; waits, then returns `submitted` and `fit` {nugget, structures [{model, sill, range}], total_sill}. For anisotropy, `"directions":[major, semi, minor]` (each data or a csv path) and optional `"rotation":[az,dip,rake]`: three Mr Variograms, one nugget and shared sills, `ranges` [major, semi, minor] per structure. `"lock":{"nugget":0.2,"sills":[0.5,null]}` (or `"total_sill":1.0`, e.g. the data variance, shared by the free parts) opens with those fixed and the rest fitted; the user can unlock them |
 | `{"cmd":"wait","seconds":2}` | pause between commands |
 
 In texts, `\n` is a line break.

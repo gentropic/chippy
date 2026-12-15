@@ -1,0 +1,96 @@
+<!doctype html>
+<!-- The web look against the Cycles rest frame: ?char=variogram (or chip). &tune=1 fits the LOOK parameters in the browser
+     (mean colour and shading spread per part, masks from the Cycles frame) and saves them to out/look-<char>.json.
+     Left: Cycles. Right: three.js. -->
+<html><head><meta charset="utf-8"><title>web look</title>
+<style>body{margin:8px;background:#ececec;font:12px ui-monospace,monospace} canvas{margin-right:8px;image-rendering:pixelated} #log{white-space:pre}</style>
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.170.0/build/three.module.js",
+ "three/addons/":"https://unpkg.com/three@0.170.0/examples/jsm/"}}</script>
+</head><body>
+<div><canvas id="ref"></canvas><canvas id="out"></canvas></div>
+<div id="log"></div>
+<script type="module">
+import * as THREE from 'three';
+const q = new URLSearchParams(location.search), CHAR = q.get('char') || 'variogram';
+const mod = await import(CHAR === 'chip' ? './chip-look.js' : './variogram-look.js');
+const stageFn = CHAR === 'chip' ? mod.chipStage : mod.variogramStage;
+const look = { ...mod.LOOK, ...(q.get('look') ? JSON.parse(q.get('look')) : {}) };
+const stage = await stageFn(look);
+const [W, H] = [stage.size[0] * 2, stage.size[1] * 2];
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1); renderer.setSize(W, H); mod.configureRenderer(renderer, look);
+document.getElementById('out').replaceWith(renderer.domElement);
+const { makeGrade } = await import('./grade.js'); const grade = makeGrade(W, H);
+const log = s => document.getElementById('log').textContent += s + '\n';
+if (stage.rest) stage.rest();
+const refs = await (await fetch('refs.json')).json();
+const refImg = new Image(); refImg.src = refs[CHAR]; await refImg.decode();
+const refC = document.getElementById('ref'); refC.width = W; refC.height = H;
+const rctx = refC.getContext('2d'); rctx.drawImage(refImg, 0, 0, W, H);
+const refPx = rctx.getImageData(0, 0, W, H).data;
+const scratch = Object.assign(document.createElement('canvas'), { width: W, height: H }).getContext('2d', { willReadFrequently: true });
+const lin = v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+// masks from the Cycles frame (the live geometry matches it pixel for pixel)
+const masks = {};
+for (let i = 0; i < W * H; i++) {
+  const r = refPx[i * 4] / 255, g = refPx[i * 4 + 1] / 255, b = refPx[i * 4 + 2] / 255, a = refPx[i * 4 + 3];
+  if (a < 253) continue;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), sat = (mx - mn) / Math.max(mx, 1e-6);
+  let k = null;
+  if (CHAR === 'chip') {
+    if (b > r + 0.15 && b > 0.3) k = 'grip'; else if (sat < 0.12 && mx > 0.25 && mx < 0.9) k = 'steel'; else if (mn > 0.85) k = 'white'; else if (sat >= 0.12) k = 'rock';
+  } else {
+    if (r > 0.45 && b < 0.35) k = 'body'; else if (mn > 0.7) k = 'white'; else if (b > 0.5 && r < 0.4) k = 'dot';
+  }
+  if (k) (masks[k] ??= []).push(i);
+}
+function stats(px) {
+  const out = {};
+  for (const [k, idx] of Object.entries(masks)) {
+    let s = [0, 0, 0]; const lum = [];
+    for (const i of idx) { const c = [lin(px[i * 4]), lin(px[i * 4 + 1]), lin(px[i * 4 + 2])]; s = s.map((v, j) => v + c[j]); lum.push(0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]); }
+    lum.sort((a, b) => a - b);
+    out[k] = { mean: s.map(v => v / idx.length), p: [0.1, 0.5, 0.9].map(q => lum[Math.floor(q * (lum.length - 1))]) };
+  }
+  return out;
+}
+const T = stats(refPx);
+function shot(l) {
+  stage.setLook(l);
+  grade.render(renderer, stage.scene, stage.camera, l);
+  scratch.clearRect(0, 0, W, H); scratch.drawImage(renderer.domElement, 0, 0);
+  return scratch.getImageData(0, 0, W, H).data;
+}
+const WEIGHTS = CHAR === 'chip' ? { grip: 1, steel: 1.5, white: 0.7, rock: 2 } : { body: 2, white: 1, dot: 1 };
+function err(l) {
+  const S = stats(shot(l)); let e = 0;
+  for (const [k, w] of Object.entries(WEIGHTS)) { if (!S[k]) continue;
+    for (let j = 0; j < 3; j++) e += w * (Math.log(S[k].mean[j] + 0.01) - Math.log(T[k].mean[j] + 0.01)) ** 2;
+    for (let j = 0; j < 3; j++) e += w * 1.5 * (Math.log(S[k].p[j] + 0.01) - Math.log(T[k].p[j] + 0.01)) ** 2; }
+  return [e, S];
+}
+const fmt = o => JSON.stringify(Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Array.isArray(v) ? v.map(x => +x.toFixed(3)) : typeof v === 'object' ? { mean: v.mean.map(x => +x.toFixed(3)), p: v.p.map(x => +x.toFixed(3)) } : +(+v).toFixed(3)])));
+let [best, S] = err(look);
+log('cycles ' + fmt(T)); log('web    ' + fmt(S)); log('error ' + best.toFixed(4));
+if (q.get('tune')) {
+  const LIM = mod.LIMITS, step = Object.fromEntries(Object.keys(LIM).map(k => [k, 0.25]));
+  let p = { ...look };
+  for (let r = 0; r < (+q.get('tune') || 6); r++) {
+    for (const k of Object.keys(LIM)) {
+      let moved = false;
+      for (const sg of [1, -1]) {
+        const t = { ...p }; t[k] = Math.min(LIM[k][1], Math.max(LIM[k][0], p[k] ? p[k] * (1 + sg * step[k]) : step[k]));
+        const [e, s2] = err(t);
+        if (e < best) { best = e; p = t; S = s2; moved = true; break; }
+      }
+      if (!moved) step[k] *= 0.5;
+      await new Promise(r => setTimeout(r));
+    }
+    log(`round ${r + 1}: ${best.toFixed(4)} ${fmt(p)}`);
+  }
+  shot(p); log('web    ' + fmt(S));
+  await fetch(`/save?app=web&dir=out&name=look-${CHAR}.json`, { method: 'POST', body: JSON.stringify(p) });
+  log('saved out/look-' + CHAR + '.json');
+}
+window.__done = true;
+</script></body></html>
