@@ -3441,7 +3441,7 @@ static void mcp_line(const char *line) {
         JV *pv = jget(params, "protocolVersion");
         Buf b = {0};
         b_puts(&b, "{\"protocolVersion\":"); b_jstr8(&b, pv && pv->t == J_STR ? pv->str : "2025-06-18");
-        b_puts(&b, ",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"chippy\",\"version\":\"0.3\"}}");
+        b_puts(&b, ",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"chippy\",\"version\":\"0.4\"}}");
         mcp_reply(id, b.s, 0); free(b.s);
     } else if (!strcmp(method->str, "ping")) mcp_reply(id, "{}", 0);
     else if (!strcmp(method->str, "tools/list")) {
