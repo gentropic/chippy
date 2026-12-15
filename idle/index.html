@@ -3,7 +3,7 @@
      character at home in a niche in a hyperreal 3D Motif window: a solid desk object, powder-coated aluminium with real chamfers (light top-left, dark
      bottom-right), a title bar with real buttons, a sunken well he sits in, and a flip plate under it that reads "Idle."
      or, while she works, "Busy.". Our own design (the face and the "Idle." lettering are our redraw's grids; "Busy." is
-     drawn here in the same style). ?sheet=1 renders sheet/idle-model-sheet-v2.png (via agentkit/serve.py). -->
+     drawn here in the same style). ?sheet=1 renders sheet/idle-model-sheet-v3.png (via agentkit/serve.py). -->
 <html><head><meta charset="utf-8"><title>Idle</title>
 <style>body{margin:0;background:#fff;font:13px system-ui;overflow:hidden} #stage{position:fixed;inset:0}
 #ui{position:fixed;left:8px;top:8px;z-index:2;display:flex;gap:6px;align-items:center}</style>
@@ -21,7 +21,7 @@ import { TessellateModifier } from 'three/addons/modifiers/TessellateModifier.js
 import { P, clamp, lerp, V3, saver } from '../agentkit/agentkit.js';
 
 const save = saver('idle');
-const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true, stencil: true });   // stencil: the niche is a portal
 renderer.setPixelRatio(devicePixelRatio); renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.AgXToneMapping; renderer.toneMappingExposure = 1.15;
 document.getElementById('stage').appendChild(renderer.domElement);
@@ -44,13 +44,16 @@ const peel = (() => { const c = Object.assign(document.createElement('canvas'), 
   x.putImageData(d, 0, 0); x.filter = 'blur(2px)'; x.drawImage(c, 0, 0);
   const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(3, 3); return t; })();
 const coat = (c, r = 0.5) => new THREE.MeshPhysicalMaterial({ color: c, roughness: r, metalness: 0, clearcoat: 0.15, clearcoatRoughness: 0.5, bumpMap: peel, bumpScale: 0.35 });
-const M = { ink: clay(COL.ink), yellow: clay(COL.yellow), tongue: clay(COL.tongue), blush: clay(COL.blush), catch: clay(COL.catch),
+const M = { ink: clay(COL.ink), yellow: clay(COL.yellow), tongue: clay(COL.tongue), blush: clay(COL.blush), catch: clay(COL.catch),  // hers
   panel: coat(COL.coat), dark: coat(COL.coatDark), title: coat(COL.title, 0.45), label: coat(COL.ink, 0.55),
   alu: new THREE.MeshPhysicalMaterial({ color: COL.alu, metalness: 1, roughness: 0.32 }) };
 const coatInside = coat(COL.coatDark); coatInside.side = THREE.BackSide;   // the niche's walls, seen from inside only
+// a material drawn only where the portal pane was seen (on), or everywhere (off)
+function throughPortal(m, on) { m.stencilWrite = on; m.stencilRef = 1; m.stencilFunc = on ? THREE.EqualStencilFunc : THREE.AlwaysStencilFunc;
+  m.stencilZPass = m.stencilFail = m.stencilZFail = THREE.KeepStencilOp; }
 
 // ---------------- the window: a Motif panel as a solid desk object (page units; 12 = 1 cm: about 10 x 14 x 3.6 cm) ----------------
-const W = 124, H = 172, DEPTH = 58, CH = 3.2;   // 4.8 cm outside; the niche is deeper inside (CGI)   // CH: the chamfer on every edge (Motif's bevel, for real)
+const W = 124, H = 172, DEPTH = 22, CH = 2.6;   // a thin 1.8 cm panel; her niche is a portal into a deeper space   // CH: the chamfer on every edge (Motif's bevel, for real)
 const win = new THREE.Group(); scene.add(win);
 const shadowed = o => { o.traverse(m => { if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } }); return o; };
 const box = (w, h, d, mat, r = 0.6) => new THREE.Mesh(new RoundedBoxGeometry(w, h, d, 3, r), mat);
@@ -64,8 +67,12 @@ const TB = { h: 18 };
 TB.y = H - 8 - TB.h / 2; NICHE.y = TB.y - TB.h / 2 - 8 - NICHE.s / 2;
 { const outer = rect(W, H, 0, H / 2); outer.holes.push(rect(NICHE.s, NICHE.s, 0, NICHE.y, new THREE.Path()));
   const body = slab(outer, DEPTH, M.panel); body.position.z = DEPTH / 2; win.add(body);
-  // bigger on the inside: the pocket runs deeper than the window is thick. Its walls are drawn only from inside, and the
-  // window's back is a panel drawn only from behind, so from the front she's in a deep niche and from behind it's solid
+  // the niche is a portal: an invisible pane in the opening marks the stencil buffer, and her space (the pocket's walls,
+  // and she herself while she's inside) is drawn only where that pane was seen. From the side or behind: a thin panel.
+  const portal = new THREE.Mesh(new THREE.PlaneGeometry(NICHE.s, NICHE.s), new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false,
+    stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp }));
+  portal.position.set(0, NICHE.y, DEPTH / 2); portal.renderOrder = -1; win.add(portal);
+  throughPortal(coatInside, true);
   const pocket = new THREE.Mesh(new THREE.BoxGeometry(NICHE.s, NICHE.s, NICHE.depth), coatInside);
   pocket.position.set(0, NICHE.y, DEPTH / 2 - NICHE.depth / 2); win.add(pocket);
   const cap = new THREE.Mesh(new THREE.PlaneGeometry(NICHE.s + 2, NICHE.s + 2).rotateY(P), M.panel); cap.position.set(0, NICHE.y, -DEPTH / 2 + 0.01); win.add(cap); }
@@ -128,7 +135,6 @@ const ZS = 1;   // she's a whole clay ball: a sphere
 const HOME = { y: WELL.y - 2, z: DEPTH / 2 - NICHE.depth + R * ZS + 1 };   // sitting in the niche, her front just at the mouth
 const idle = new THREE.Group(); idle.position.set(0, HOME.y, HOME.z); win.add(idle);
 const head = new THREE.Mesh(new THREE.SphereGeometry(R, 64, 40), M.yellow); head.scale.set(1, 1, ZS); idle.add(head);
-const rim = new THREE.Mesh(new THREE.TorusGeometry(R * 0.995, U * 0.7, 16, 96), M.ink); idle.add(rim);   // the grid's ink outline, as a clay band round her middle
 const front = R * ZS;   // the face's front, where features sit
 // bend a flat feature (built facing +z around its own origin, placed at (cx, cy)) onto her sphere: its back sits `sink` into the clay
 function hug(geo, cx, cy, sink) { const p = geo.attributes.position;
@@ -179,6 +185,8 @@ function pose(e, { yaw = 0, flip = null, pop = 0, out = 0 } = {}) {
   idle.rotation.set(-0.25 * out, 0.3 * out, e.tilt); idle.scale.set(1 + e.squash * 0.5, 1 - e.squash, 1);
   // out = 1: she has climbed out and sits on the desk in front of her window
   idle.position.set(lerp(0, 46, out), lerp(HOME.y, R * (1 - e.squash) - 1, out), lerp(HOME.z + pop, DEPTH / 2 + 52, out));
+  // inside, she belongs to the other space (drawn through the portal); once her middle is past the opening, to ours
+  const inside = idle.position.z < DEPTH / 2; idle.traverse(o => { if (o.material && !o.material.isShadowMaterial) throughPortal(o.material, inside); });
   plate.rotation.x = (flip ?? e.label) * P;
   win.rotation.y = yaw;
 }
@@ -202,7 +210,7 @@ renderer.setAnimationLoop(now => {
 async function modelSheet() {
   const PW = 400, PH = 400, cols = 4, top = 96, panels = [
     ['front', 'Idle.', {}, V3(0, 95, 460), V3(0, 86, 0)], ['three-quarter', 'Idle.', {}, V3(190, 160, 400), V3(0, 86, 0)],
-    ['side', 'Idle.', {}, V3(420, 95, 0), V3(0, 84, 0)], ['from above', 'Idle.', {}, V3(60, 380, 200), V3(0, 70, 0)],
+    ['side: a thin panel, nothing behind it', 'Idle.', {}, V3(420, 95, 0), V3(0, 84, 0)], ['from behind', 'Idle.', {}, V3(-230, 140, -360), V3(0, 84, 0)], ['from above', 'Idle.', {}, V3(60, 380, 200), V3(0, 70, 0)],
     ['Busy.: strained, the label flipped', 'Busy.', {}, V3(170, 150, 360), V3(0, 84, 0)], ['the label mid-flip', 'Idle.', { flip: 0.5 }, V3(170, 150, 360), V3(0, 84, 0)],
     ['grin', 'grin', { pop: 5 }, V3(170, 150, 360), V3(0, 84, 0)], ['sleepy', 'sleepy', {}, V3(170, 150, 360), V3(0, 84, 0)],
     ['surprised', 'surprised', { pop: 8 }, V3(170, 150, 360), V3(0, 84, 0)], ['the niche: she sits in it whole', 'Idle.', {}, V3(300, 120, 260), V3(0, 95, 0)], ['halfway out', 'surprised', { out: 0.45 }, V3(170, 150, 380), V3(20, 80, 30)], ['out on the desk', 'grin', { out: 1 }, V3(170, 150, 400), V3(25, 70, 30)],
@@ -213,7 +221,7 @@ async function modelSheet() {
   x.fillStyle = '#fff'; x.fillRect(0, 0, out.width, out.height);
   x.fillStyle = '#222'; x.font = '700 44px system-ui'; x.fillText('IDLE', 24, 58);
   x.font = '15px system-ui'; x.fillStyle = '#555';
-  x.fillText('model sheet v2 · our "Idle." smiley (she) as clay, at home in a niche in a powder-coated aluminium Motif window; she can climb out', 150, 42);
+  x.fillText('model sheet v3 · our "Idle." smiley (she) as clay, at home in a niche that is a portal into another space, in a thin powder-coated aluminium Motif panel; she can climb out', 150, 42);
   x.fillText('Real chamfers make the Motif bevels; the label is an aluminium flip plate of raised pixel letters, "Idle." / "Busy." (when she works). General Entropic, 2026-12-15', 150, 64);
   const keep = renderer.getPixelRatio(); renderer.setPixelRatio(1); renderer.setSize(PW, PH);
   const c2 = new THREE.PerspectiveCamera(24, PW / PH, 1, 3000);
@@ -224,8 +232,8 @@ async function modelSheet() {
     x.fillStyle = '#555'; x.font = '15px system-ui'; x.fillText(label, cx + 12, cy + PH - 12); });
   renderer.setPixelRatio(keep); layout(); pose(EXPR[cur]);
   const blob = await new Promise(r => out.toBlob(r, 'image/png'));
-  const ok = await save('idle-model-sheet-v2.png', blob, 'sheet');
-  document.getElementById('st').textContent = ok ? 'saved sheet/idle-model-sheet-v2.png' : 'save failed'; return ok;
+  const ok = await save('idle-model-sheet-v3.png', blob, 'sheet');
+  document.getElementById('st').textContent = ok ? 'saved sheet/idle-model-sheet-v3.png' : 'save failed'; return ok;
 }
 document.getElementById('sheet').onclick = modelSheet;
 window.__idle = { modelSheet, pose, EXPR, scene };
