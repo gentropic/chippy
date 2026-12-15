@@ -5,7 +5,10 @@ your desktop, plays animations, idles, talks in speech balloons, asks questions 
 comes with two characters of our own, and scripts and agents (including Claude, over MCP) can drive it
 through a control pipe.
 
-![Mr Variogram: GetArtsy, GetTechy, GetWizardy](variogram/sheet/variogram-get-v2.png)
+<p align="center">
+  <img src="variogram/sheet/variogram-demo.png" alt="Mr Variogram trying on variogram models, then splitting into dancing simulation realisations" width="285">
+  <img src="chip/sheet/chip-demo.png" alt="Chip getting attention, printing an ammonite into his outcrop, and waving" width="285">
+</p>
 
 - **Chip**: a geologist's rock hammer on an outcrop, in forged steel and blue vinyl.
 - **Mr Variogram**: a variogram model with eyes, in soft clay, and his experimental dots. He tries on models
@@ -30,6 +33,7 @@ same folder (each makes its own subfolder), and run `chippy.exe`. Right-click hi
   character's README. The player finds characters built here at `<repo>\<character>\out\*.txt`.
 - **agentkit** (`agentkit/`): the shared parts: the rig and animation engine, the dev server, the packer
   and the `.pak` sprite format (an index plus one PNG per sprite, decoded on demand with Windows' own WIC).
+  `agentkit/demo.py` makes the animated previews above from a character's manifest and `.pak`.
 
 ## Driving it
 
