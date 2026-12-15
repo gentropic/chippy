@@ -1,8 +1,8 @@
 <!doctype html>
-<!-- Mistereo (she), model sheet v1: a field stereonet as a character, no face. A hardboard board, a Schmidt net glued on,
+<!-- Mistereo (she), model sheet v2: a field stereonet as a character, no face. A hardboard board, a Schmidt net glued on,
      a thumbtack through the centre, and tracing paper pinned on top (variant A); or the net turning under a fixed clear
      acetate screen (variant B). She acts by moving: the paper turns about the tack, the board tilts and hops, a pencil plots.
-     Our own design. ?sheet=1 renders the model sheet to sheet/stereonet-model-sheet-v1.png (via agentkit/serve.py). -->
+     Our own design. ?sheet=1 renders the model sheet to sheet/stereonet-model-sheet-v2.png (via agentkit/serve.py). -->
 <html><head><meta charset="utf-8"><title>Mistereo</title>
 <style>body{margin:0;background:#fff;font:13px system-ui;overflow:hidden} #stage{position:fixed;inset:0}
 #ui{position:fixed;left:8px;top:8px;z-index:2;display:flex;gap:6px;align-items:center}</style>
@@ -33,8 +33,8 @@ scene.add(key);
 { const f = new THREE.DirectionalLight('#dfe8ff', 0.6); f.position.set(140, 40, 90); scene.add(f); }
 const floor = new THREE.Mesh(new THREE.PlaneGeometry(600, 600), new THREE.ShadowMaterial({ opacity: 0.16 })); floor.rotation.x = -P / 2; floor.receiveShadow = true; scene.add(floor);
 
-// ---------------- sizes (page units; 5 units = 1 cm: a 24 cm board, a 20 cm net) ----------------
-const BOARD = 120, THICK = 2.4, NETR = 50, SHEET = 104, PAPER = 100;
+// ---------------- sizes (page units; 12 units = 1 cm: a pocket field stereonet, a 10 cm board, an 8 cm net) ----------------
+const BOARD = 120, THICK = 3.6, NETR = 48, SHEET = 110, PAPER = 102, CLIP = 18;   // CLIP: the clipped corners
 
 // ---------------- textures ----------------
 const TEX = 1024;
@@ -88,18 +88,19 @@ acetateTex.colorSpace = THREE.SRGBColorSpace;
 // ---------------- the model ----------------
 const root = new THREE.Group(); scene.add(root);          // stands on its bottom edge; leans back
 const board = new THREE.Group(); root.add(board);          // the board's centre; z = toward the viewer
-function roundedRect(w, h, r) { const s = new THREE.Shape(), x = -w / 2, y = -h / 2;
-  s.moveTo(x + r, y); s.lineTo(x + w - r, y); s.quadraticCurveTo(x + w, y, x + w, y + r); s.lineTo(x + w, y + h - r); s.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-  s.lineTo(x + r, y + h); s.quadraticCurveTo(x, y + h, x, y + h - r); s.lineTo(x, y + r); s.quadraticCurveTo(x, y, x + r, y); return s; }
-{ const g = new THREE.ExtrudeGeometry(roundedRect(BOARD, BOARD, 4), { depth: THICK, bevelEnabled: true, bevelThickness: 0.3, bevelSize: 0.3, bevelSegments: 2, curveSegments: 8 });
-  g.translate(0, 0, -THICK / 2);
+function clipped(w, h, c) {   // a square with its corners clipped off (straight cuts)
+  const s = new THREE.Shape(), x = w / 2, y = h / 2;
+  s.moveTo(-x + c, -y); s.lineTo(x - c, -y); s.lineTo(x, -y + c); s.lineTo(x, y - c); s.lineTo(x - c, y); s.lineTo(-x + c, y); s.lineTo(-x, y - c); s.lineTo(-x, -y + c); s.closePath(); return s; }
+{ const g = new THREE.ExtrudeGeometry(clipped(BOARD, BOARD, CLIP), { depth: THICK - 0.8, bevelEnabled: true, bevelThickness: 0.4, bevelSize: 0.4, bevelSegments: 2 });
+  g.translate(0, 0, -(THICK - 0.8) / 2);   // the bevel stays inside the 3 mm: the faces sit at +-THICK/2
   // faces get the board texture in board units (ExtrudeGeometry UVs are shape coordinates); sides the edge texture
   boardTex.wrapS = boardTex.wrapT = THREE.RepeatWrapping; boardTex.repeat.set(1 / BOARD, 1 / BOARD); boardTex.offset.set(0.5, 0.5);
   edgeTex.wrapS = edgeTex.wrapT = THREE.RepeatWrapping; edgeTex.repeat.set(1 / 40, 1 / 3);
   const face = new THREE.MeshStandardMaterial({ map: boardTex, roughness: 0.62, metalness: 0 });
   const side = new THREE.MeshStandardMaterial({ map: edgeTex, roughness: 0.9 });
   const m = new THREE.Mesh(g, [face, side]); m.castShadow = m.receiveShadow = true; board.add(m); }
-const sheetM = new THREE.Mesh(new THREE.PlaneGeometry(SHEET, SHEET), new THREE.MeshStandardMaterial({ map: netTex, roughness: 0.85 }));
+netTex.repeat.set(1 / SHEET, 1 / SHEET); netTex.offset.set(0.5, 0.5);   // ShapeGeometry UVs are shape coordinates
+const sheetM = new THREE.Mesh(new THREE.ShapeGeometry(clipped(SHEET, SHEET, CLIP * SHEET / BOARD)), new THREE.MeshStandardMaterial({ map: netTex, roughness: 0.85 }));
 sheetM.position.z = THICK / 2 + 0.35; sheetM.receiveShadow = true; board.add(sheetM);
 
 // variant A: tracing paper on the tack, turning about it (paperA); its corners curl a little off the net
@@ -127,20 +128,20 @@ const acetateInk = new THREE.Mesh(new THREE.PlaneGeometry(PAPER, PAPER), new THR
 acetateInk.position.z = THICK / 2 + 1.62; board.add(acetateInk);
 
 // the thumbtack: a flat brass head on a short steel shank
-const tack = new THREE.Group(); tack.position.z = THICK / 2 + 0.9; board.add(tack);
+const tack = new THREE.Group(); tack.position.z = THICK / 2 + 1.0; board.add(tack);
 { const brass = new THREE.MeshStandardMaterial({ color: '#c99a3a', metalness: 1, roughness: 0.28 });
-  const head = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.6, 0.7, 48).rotateX(P / 2), brass); head.position.z = 0.6; head.castShadow = true;
-  const dome = new THREE.Mesh(new THREE.SphereGeometry(3.4, 32, 8, 0, 2 * P, 0, 0.35).rotateX(P / 2), brass); dome.position.z = -2.0;
+  const head = new THREE.Mesh(new THREE.CylinderGeometry(5.6, 6.0, 1.1, 48).rotateX(P / 2), brass); head.position.z = 0.8; head.castShadow = true;
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(5.6, 32, 8, 0, 2 * P, 0, 0.35).rotateX(P / 2), brass); dome.position.z = -3.6;
   tack.add(head, dome); }
 
 // the pencil: his hand. Yellow hexagonal, a brass ferrule and a pink eraser
 const pencilG = new THREE.Group(); scene.add(pencilG);
-{ const L = 70, yellow = new THREE.MeshStandardMaterial({ color: '#f2c12e', roughness: 0.45 });
-  const body = new THREE.Mesh(new THREE.CylinderGeometry(1.9, 1.9, L, 6), yellow); body.position.y = L / 2 + 9;
-  const wood = new THREE.Mesh(new THREE.CylinderGeometry(1.9, 0.5, 8, 6), new THREE.MeshStandardMaterial({ color: '#e2bf8e', roughness: 0.8 })); wood.position.y = 5;
-  const lead = new THREE.Mesh(new THREE.ConeGeometry(0.5, 1.6, 12).rotateX(P), new THREE.MeshStandardMaterial({ color: '#3a3a40', roughness: 0.4, metalness: 0.3 })); lead.position.y = 0.8;
-  const ferrule = new THREE.Mesh(new THREE.CylinderGeometry(2.0, 2.0, 4, 24), new THREE.MeshStandardMaterial({ color: '#b9b2a2', metalness: 1, roughness: 0.3 })); ferrule.position.y = L + 11;
-  const eraser = new THREE.Mesh(new THREE.CylinderGeometry(1.95, 1.95, 4, 24), new THREE.MeshStandardMaterial({ color: '#e88a8a', roughness: 0.7 })); eraser.position.y = L + 15;
+{ const L = 110, yellow = new THREE.MeshStandardMaterial({ color: '#f2c12e', roughness: 0.45 });
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(3.6, 3.6, L, 6), yellow); body.position.y = L / 2 + 14;
+  const wood = new THREE.Mesh(new THREE.CylinderGeometry(3.6, 0.7, 12, 6), new THREE.MeshStandardMaterial({ color: '#e2bf8e', roughness: 0.8 })); wood.position.y = 7.5;
+  const lead = new THREE.Mesh(new THREE.ConeGeometry(0.7, 2.2, 12).rotateX(P), new THREE.MeshStandardMaterial({ color: '#3a3a40', roughness: 0.4, metalness: 0.3 })); lead.position.y = 0.8;
+  const ferrule = new THREE.Mesh(new THREE.CylinderGeometry(3.8, 3.8, 7, 24), new THREE.MeshStandardMaterial({ color: '#b9b2a2', metalness: 1, roughness: 0.3 })); ferrule.position.y = L + 17.5;
+  const eraser = new THREE.Mesh(new THREE.CylinderGeometry(3.7, 3.7, 7, 24), new THREE.MeshStandardMaterial({ color: '#e88a8a', roughness: 0.7 })); eraser.position.y = L + 24.5;
   [body, wood, lead, ferrule, eraser].forEach(m => { m.castShadow = true; pencilG.add(m); }); }
 
 // ---------------- posing ----------------
@@ -182,7 +183,7 @@ async function modelSheet() {
   x.fillStyle = '#fff'; x.fillRect(0, 0, out.width, out.height);
   x.fillStyle = '#222'; x.font = '700 44px system-ui'; x.fillText('MISTEREO', 24, 58);
   x.font = '15px system-ui'; x.fillStyle = '#555';
-  x.fillText('model sheet v1 · a field stereonet, no face: hardboard board, a Schmidt net glued on, a thumbtack, tracing paper on top · General Entropic, 2026-12-15', 260, 42);
+  x.fillText('model sheet v2 · a pocket field stereonet (10 cm), no face: a hardboard board with clipped corners, a Schmidt net glued on, a thumbtack, tracing paper on top · General Entropic, 2026-12-15', 260, 42);
   x.fillText('She acts by moving: the paper turns about the tack, the board leans, rolls and hops, a pencil plots. Variant B: the net turns under a fixed acetate screen.', 260, 64);
   const keep = renderer.getPixelRatio(); renderer.setPixelRatio(1); renderer.setSize(PW, PH);
   const c2 = new THREE.PerspectiveCamera(26, PW / PH, 1, 3000);
@@ -203,8 +204,8 @@ async function modelSheet() {
   });
   renderer.setPixelRatio(keep); layout(); pose(current);
   const blob = await new Promise(r => out.toBlob(r, 'image/png'));
-  const ok = await save('stereonet-model-sheet-v1.png', blob, 'sheet');
-  document.getElementById('st').textContent = ok ? 'saved sheet/stereonet-model-sheet-v1.png' : 'save failed';
+  const ok = await save('stereonet-model-sheet-v2.png', blob, 'sheet');
+  document.getElementById('st').textContent = ok ? 'saved sheet/stereonet-model-sheet-v2.png' : 'save failed';
   return ok;
 }
 document.getElementById('sheet').onclick = modelSheet;
