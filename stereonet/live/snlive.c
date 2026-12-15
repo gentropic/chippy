@@ -478,12 +478,14 @@ static SnFrame *snFrames; static SnAnim snAnims[64]; static int nSnFrames, nSnAn
 static HANDLE inkPak = INVALID_HANDLE_VALUE; static DWORD *inkOff; static int nInkCells, inkShown = -2;
 static IWICImagingFactory *wicF;
 static BYTE *read_all(const wchar_t *path, DWORD *n);
-static int find_data(const wchar_t *name, wchar_t *out) {   /* beside the exe, else the repo's stereonet\live\out */
-    wchar_t *q; GetModuleFileNameW(NULL, out, MAX_PATH); if ((q = wcsrchr(out, L'\\')) != NULL) *q = 0;
-    { wchar_t alt[MAX_PATH], base[MAX_PATH]; wcscpy(base, out);
-      _snwprintf(out, MAX_PATH, L"%s\\%s", base, name); if (GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES) return 1;
-      _snwprintf(alt, MAX_PATH, L"%s\\..\\..\\stereonet\\live\\out\\%s", base, name); GetFullPathNameW(alt, MAX_PATH, out, NULL); }
-    return GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES;
+static int find_data(const wchar_t *name, wchar_t *out) {   /* beside the exe; in her character folder beside it (a release:
+    stereonet.zip unpacks there); else the repo's stereonet\live\out (chippy.exe and snlive.exe run two levels down) */
+    static const wchar_t *where[] = { L"%s\\%s", L"%s\\stereonet\\%s", L"%s\\..\\..\\stereonet\\live\\out\\%s" };
+    wchar_t base[MAX_PATH], alt[MAX_PATH], *q; int i;
+    GetModuleFileNameW(NULL, base, MAX_PATH); if ((q = wcsrchr(base, L'\\')) != NULL) *q = 0;
+    for (i = 0; i < 3; i++) { _snwprintf(alt, MAX_PATH, where[i], base, name); GetFullPathNameW(alt, MAX_PATH, out, NULL);
+        if (GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES) return 1; }
+    return 0;
 }
 static int load_anims(void) {   /* once; 0 if the files aren't there (she can still be the tool) */
     wchar_t path[MAX_PATH]; DWORD n; BYTE *b, *p; unsigned *h; int i;
@@ -658,11 +660,7 @@ static BYTE *read_all(const wchar_t *path, DWORD *n) {
 static wchar_t envPath[MAX_PATH];
 static void load_env(void) {   /* out/sn-studio.env (bake.py): 8 reflection levels + the diffuse SH */
     DWORD n; BYTE *b; int i;
-    if (!envPath[0]) {   /* beside the exe (a release), else the repo's stereonet\live\out (chippy.exe runs from player\out) */
-        wchar_t *q; GetModuleFileNameW(NULL, envPath, MAX_PATH); if ((q = wcsrchr(envPath, L'\\')) != NULL) *q = 0;
-        { wchar_t alt[MAX_PATH]; _snwprintf(alt, MAX_PATH, L"%s\\..\\..\\stereonet\\live\\out\\sn-studio.env", envPath);
-          wcscat(envPath, L"\\sn-studio.env"); if (GetFileAttributesW(envPath) == INVALID_FILE_ATTRIBUTES) GetFullPathNameW(alt, MAX_PATH, envPath, NULL); }
-    }
+    if (!envPath[0]) find_data(L"sn-studio.env", envPath);
     if (!(b = read_all(envPath, &n)) || memcmp(b, "CEN2", 4)) die("sn-studio.env not found (run stereonet/live/bake.py)");
     {
         int w = ((int *)b)[1], h = ((int *)b)[2], nl = ((int *)b)[3], l;
