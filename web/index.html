@@ -13,6 +13,8 @@
 </head><body><main>
 <h1>Chippy, on the web</h1>
 <p class="sub">A desk assistant in the spirit of the old Office assistants, drawn live in your browser.</p>
+<p>Two characters of our own: <b>Mr Variogram</b>, a variogram model with eyes, in soft clay, and <b>Chip</b>, a geologist's
+rock hammer on an outcrop. <button id="who">Switch to Chip</button></p>
 <p>He's in the bottom-right corner. Drag him around; right-click him for animations, sound and idles. In Chrome or Edge,
 <b>Pop out</b> puts him in a small window that stays on top of your other apps.</p>
 <p>
@@ -26,7 +28,8 @@
 </p>
 <p id="out"></p>
 <p>Scripts on the page drive him with <code>chippy.say(text)</code>, <code>chippy.choose(question, options)</code>,
-<code>chippy.tip(text)</code>, <code>chippy.animate(name)</code>.</p>
+<code>chippy.tip(text)</code>, <code>chippy.animate(name)</code>, <code>chippy.character('chip')</code>.
+Sound starts off; right-click › Sound turns it on.</p>
 
 <h2>Mr Variogram fits variograms</h2>
 <p>His body is a variogram model, so in the Windows app he can fit one. Give Chippy an experimental variogram (a CSV of
@@ -46,9 +49,13 @@ then press Enter or right-click › Submit. The model comes back as JSON.</p>
 </main>
 <script type="module">
 import { Chippy } from './chippy-web.js';
-const chippy = window.chippy = await Chippy.create({ character: 'variogram' });
+const start = new URLSearchParams(location.search).get('char') === 'chip' ? 'chip' : 'variogram';
+const chippy = window.chippy = await Chippy.create({ character: start });
+const who = document.getElementById('who'), other = () => chippy.charName === 'chip' ? 'variogram' : 'chip';
+const label = () => { who.textContent = 'Switch to ' + (other() === 'chip' ? 'Chip' : 'Mr Variogram'); };
+label(); who.onclick = async () => { who.disabled = true; await chippy.character(other()); label(); who.disabled = false; };
 const out = s => document.getElementById('out').textContent = s;
-chippy.onClick = () => chippy.say("Hi! I'm Mr Variogram. Right-click me for more.");
+chippy.onClick = () => chippy.say(`Hi! I'm ${chippy.ch.name}. Right-click me for more.`);
 document.getElementById('say').onclick = () => chippy.say("It looks like you're writing a letter. I'll be over here if you need me.");
 document.getElementById('ask').onclick = async () => { const r = await chippy.choose("It looks like you're looking for a drill hole. Would you like help?",
   ['Get help finding the drill hole', 'Just look for it without help']); out(r.index ? 'You picked: ' + r.text : 'Dismissed.'); };

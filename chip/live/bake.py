@@ -6,8 +6,12 @@
 
   out/chip-rest.mesh   his rest pose (the page's glTF export: him, the slab, the knob), in page units, grouped by material
   out/studio.env       Blender's bundled studio HDRI (what his steel reflects): the equirect at two blurs + diffuse SH
+  ../../web/env/studio-lit.hdr   for the web player: the same HDRI with the key and rim area lights painted in, in
+                       three.js's equirect orientation (y up), as Radiance RGBE; three.js prefilters it (PMREM, GGX).
+                       studio.exr is CC0 (Greg Zaal, Poly Haven, bundled with Blender)
 
   uv run bake.py [blender install dir]
+  uv run bake.py --web [blender install dir]    only the web environment
 
 .mesh: b"CMSH", u32 groups; per group: u32 material, u32 vertices, u32 indices, then positions, normals, colours
 (3 x f32 each per vertex) and u32 indices. Materials: 0 steel, 1 grip, 2 white, 3 black, 4 rock, 5 chrome, 6 lid.
@@ -218,7 +222,49 @@ def bake_env(blender):
     print(f"studio.env from {exr}: mean radiance {img.mean((0, 1)).round(3)}")
 
 
+def write_hdr(path, img):
+    """Radiance .hdr (RGBE, flat scanlines), rows from the top."""
+    h, w, _ = img.shape
+    m = img.max(-1)
+    e = np.floor(np.log2(np.maximum(m, 1e-32))) + 1
+    sc = np.where(m > 1e-32, 256.0 / np.exp2(e), 0)
+    rgbe = np.zeros((h, w, 4), np.uint8)
+    rgbe[..., :3] = np.clip(img * sc[..., None], 0, 255).astype(np.uint8)
+    rgbe[..., 3] = np.where(m > 1e-32, e + 128, 0).astype(np.uint8)
+    with open(path, "wb") as f:
+        f.write(f"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {h} +X {w}\n".encode())
+        f.write(rgbe.tobytes())
+
+
+def bake_web_env(blender, w=512, h=256, cycles_u=False, name="studio-lit.hdr"):
+    """The studio, lights painted in, resampled to three.js's equirect: u = atan2(z, x) / 2pi + 0.5, v = asin(y) / pi + 0.5
+    (top row = up). three.js y up, z toward the camera = Blender (x, -z, y)."""
+    exr = next(iter(glob.glob(os.path.join(blender, "*", "datafiles", "studiolights", "world", "studio.exr"))))
+    src = read_exr(exr)
+    SH, SW, _ = src.shape
+    u = (np.arange(w) + 0.5) / w
+    v = 1 - (np.arange(h) + 0.5) / h
+    phi, lat = np.meshgrid((u - 0.5) * 2 * np.pi, (v - 0.5) * np.pi)
+    x, y, z = np.cos(lat) * np.cos(phi), np.sin(lat), np.cos(lat) * np.sin(phi)
+    B = np.stack([x, -z, y], -1)   # Blender directions
+    su = (0.5 - np.arctan2(B[..., 1], B[..., 0]) / (2 * np.pi)) % 1 if cycles_u else np.arctan2(B[..., 1], -B[..., 0]) / (2 * np.pi) + 0.5
+    sv = 0.5 - np.arcsin(np.clip(B[..., 2], -1, 1)) / np.pi
+    hdri = 0.9
+    img = src[np.clip((sv * SH).astype(int), 0, SH - 1), np.clip((su * SW).astype(int), 0, SW - 1)] * hdri
+    for off, size, watts in LIGHTS:
+        o = np.array(off, float); dist = np.linalg.norm(o); ang = np.arctan(size / 2 / dist)
+        a = np.arccos(np.clip(B @ (o / dist), -1, 1))
+        img += np.clip((ang - a) / (ang * 0.25) + 0.5, 0, 1)[..., None] * watts / (np.pi * size * size)
+    out = CHIP.parent / "web" / "env"
+    out.mkdir(exist_ok=True)
+    write_hdr(out / name, img)
+    print(f"web/env/{name} {w}x{h}: mean {img.mean((0, 1)).round(3)}, max {img.max():.1f}")
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--web"]:
+        bake_web_env(sys.argv[2] if len(sys.argv) > 2 else r"C:\Program Files\Blender Foundation\Blender 5.3")
+        sys.exit()
     OUT.mkdir(exist_ok=True)
     bake_mesh()
     bake_env(sys.argv[1] if len(sys.argv) > 1 else r"C:\Program Files\Blender Foundation\Blender 5.3")

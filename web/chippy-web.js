@@ -15,17 +15,25 @@ const CHARACTERS = {
   variogram: async () => {
     const [look, vg] = await Promise.all([import('./variogram-look.js'), import('../variogram/vg.js')]);
     const stage = look.variogramStage({ ...look.LOOK });
-    return { name: 'Mr Variogram', stage, look, ANIMS: vg.ANIMS, REST: vg.REST, stateAt: vg.stateAt, SOUNDS: vg.SOUNDS, EVSOUND: vg.EVSOUND,
+    return { name: 'Mr Variogram', stage, look, ANIMS: vg.ANIMS, REST: vg.REST, stateAt: vg.stateAt, sampleAnim, SOUNDS: vg.SOUNDS, EVSOUND: vg.EVSOUND,
       sounds: new URL('./sounds/variogram/', import.meta.url),   // variogram/mksounds.py's output, copied here for the web
       idles: ['IdleModelMorph', 'IdleDots', 'IdleBlink', 'Idle1_1', 'IdleSideToSide', 'IdleEyeBrowRaise', 'IdleHeadScratch', 'IdleFingerTap'] };
   },
+  chip: async () => {
+    const look = await import('./chip-look.js');
+    const stage = await look.chipStage({ ...look.LOOK }), C = stage.C;
+    return { name: 'Chip', stage, look, ANIMS: C.ANIMS, REST: C.REST, stateAt: stage.stateAt, sampleAnim: C.sampleAnim, SOUNDS: C.SOUNDS, EVSOUND: C.EVSOUND,
+      sounds: new URL('./sounds/chip/', import.meta.url),   // chip/mksounds.py's output, copied here for the web
+      idles: ['IdleChip', 'Idle1_1', 'IdleSideToSide', 'IdleEyeBrowRaise', 'IdleHeadScratch', 'IdleFingerTap', 'Thinking'] };
+  },
 };
+export const CHARACTER_NAMES = { variogram: 'Mr Variogram', chip: 'Chip' };
 
 const CSS = `
 .chippy{position:fixed;z-index:2147483000;user-select:none;-webkit-user-select:none;font:13px Tahoma,"MS Sans Serif",Verdana,sans-serif}
 .chippy canvas{display:block;cursor:grab}
-.chippy .bal{position:absolute;bottom:100%;right:10px;min-width:120px;max-width:260px;background:#ffffe1;color:#000;border:1px solid #000;
-  border-radius:10px;padding:8px 10px;margin-bottom:12px;box-shadow:2px 2px 0 rgba(0,0,0,.25);line-height:1.35}
+.chippy .bal{position:absolute;bottom:80%;right:10px;min-width:120px;max-width:260px;background:#ffffe1;color:#000;border:1px solid #000;
+  border-radius:10px;padding:8px 10px;margin-bottom:0;box-shadow:2px 2px 0 rgba(0,0,0,.25);line-height:1.35}
 .chippy .bal:after,.chippy .bal:before{content:"";position:absolute;right:46px;border:solid transparent}
 .chippy .bal:before{top:100%;border-width:12px 10px 0 0;border-top-color:#000;margin-top:0}
 .chippy .bal:after{top:100%;border-width:10px 8px 0 0;border-top-color:#ffffe1;right:47px}
@@ -58,7 +66,12 @@ export class Chippy {
   }
 
   async load(name) {
-    this.ch = await CHARACTERS[name]();
+    this.closeBalloon?.();
+    this.charName = name;
+    this.cache ??= {};
+    this.ch = await (this.cache[name] ??= CHARACTERS[name]());   // built once: Chip's meshes are his module's own
+    this.buffers = {};
+    this.grade?.target.dispose();
     const [w, h] = this.ch.stage.size, dpr = Math.min(3, (this.win.devicePixelRatio || 1));
     this.W = Math.round(w * this.scale); this.H = Math.round(h * this.scale);
     this.renderer.setPixelRatio(dpr); this.renderer.setSize(this.W, this.H);
@@ -67,6 +80,14 @@ export class Chippy {
     this.ch.stage.rest();
     this.animate('Show');
     this.loop();
+  }
+
+  /** Switch character ('variogram' or 'chip'). The window keeps its corner. */
+  async character(name) {
+    if (!CHARACTERS[name] || name === this.charName || this.switching) return false;
+    this.switching = true; this.play = null;
+    try { await this.load(name); } finally { this.switching = false; }
+    return true;
   }
 
   // ---------------------------------------------------------------- animation
@@ -97,7 +118,7 @@ export class Chippy {
       const t0 = pl.t; pl.t += dt; t = pl.t; a = pl.a;
       if (a.loop && !pl.exit && t0 < a.loop.at && t >= a.loop.at && Math.random() < a.loop.p) t = pl.t = a.loop.to + (t - a.loop.at);
       else for (const ev of a.events) if (t0 < ev.t && t >= ev.t) this.sound(ev.name);
-      p = sampleAnim(a, Math.min(t, a.dur), this.ch.REST);
+      p = this.ch.sampleAnim(a, Math.min(t, a.dur), this.ch.REST);
       drawIt = true;
       if (t >= a.dur) { this.play = null; this.nextIdle = now + 9000 + Math.random() * 12000; this.dirty = true; }
     }
@@ -206,6 +227,7 @@ export class Chippy {
     if (this.canPopOut) item(this.pip ? 'Back into the page' : 'Pop out (stays on top)', () => this.pip ? this.pip.close() : this.popOut());
     item(this.idleOn ? 'Idle animations: on' : 'Idle animations: off', () => { this.idleOn = !this.idleOn; });
     item(this.mute ? 'Sound: off' : 'Sound: on', () => { this.mute = !this.mute; });
+    for (const [k, n] of Object.entries(CHARACTER_NAMES)) if (k !== this.charName) item('Switch to ' + n, () => this.character(k));
     sep();
     for (const n of Object.keys(this.ch.ANIMS).filter(n => !/^(RestPose|Hide|Show)$/.test(n)).sort()) item(n, () => this.animate(n));
     this.el.appendChild(m);

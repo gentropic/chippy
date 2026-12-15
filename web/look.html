@@ -31,8 +31,10 @@ const refPx = rctx.getImageData(0, 0, W, H).data;
 const scratch = Object.assign(document.createElement('canvas'), { width: W, height: H }).getContext('2d', { willReadFrequently: true });
 const lin = v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
 // masks from the Cycles frame (the live geometry matches it pixel for pixel)
-const masks = {};
-for (let i = 0; i < W * H; i++) {
+let masks = {};
+if (stage.masks) { const all = stage.masks(renderer, W, H);   // the stage knows which material each pixel shows; keep the opaque Cycles pixels
+  for (const [k, idx] of Object.entries(all)) masks[k] = idx.filter(i => refPx[i * 4 + 3] >= 253); }
+else for (let i = 0; i < W * H; i++) {
   const r = refPx[i * 4] / 255, g = refPx[i * 4 + 1] / 255, b = refPx[i * 4 + 2] / 255, a = refPx[i * 4 + 3];
   if (a < 253) continue;
   const mx = Math.max(r, g, b), mn = Math.min(r, g, b), sat = (mx - mn) / Math.max(mx, 1e-6);
@@ -50,7 +52,7 @@ function stats(px) {
     let s = [0, 0, 0]; const lum = [];
     for (const i of idx) { const c = [lin(px[i * 4]), lin(px[i * 4 + 1]), lin(px[i * 4 + 2])]; s = s.map((v, j) => v + c[j]); lum.push(0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]); }
     lum.sort((a, b) => a - b);
-    out[k] = { mean: s.map(v => v / idx.length), p: [0.1, 0.5, 0.9].map(q => lum[Math.floor(q * (lum.length - 1))]) };
+    out[k] = { mean: s.map(v => v / idx.length), p: [0.1, 0.5, 0.9, 0.98].map(q => lum[Math.floor(q * (lum.length - 1))]) };
   }
   return out;
 }
@@ -61,12 +63,12 @@ function shot(l) {
   scratch.clearRect(0, 0, W, H); scratch.drawImage(renderer.domElement, 0, 0);
   return scratch.getImageData(0, 0, W, H).data;
 }
-const WEIGHTS = CHAR === 'chip' ? { grip: 1, steel: 1.5, white: 0.7, rock: 2 } : { body: 2, white: 1, dot: 1 };
+const WEIGHTS = CHAR === 'chip' ? { grip: 1, steel: 2, white: 1, black: 0.3, rock: 2 } : { body: 2, white: 1, dot: 1 };
 function err(l) {
   const S = stats(shot(l)); let e = 0;
   for (const [k, w] of Object.entries(WEIGHTS)) { if (!S[k]) continue;
     for (let j = 0; j < 3; j++) e += w * (Math.log(S[k].mean[j] + 0.01) - Math.log(T[k].mean[j] + 0.01)) ** 2;
-    for (let j = 0; j < 3; j++) e += w * 1.5 * (Math.log(S[k].p[j] + 0.01) - Math.log(T[k].p[j] + 0.01)) ** 2; }
+    for (let j = 0; j < 4; j++) e += w * 1.5 * (Math.log(S[k].p[j] + 0.01) - Math.log(T[k].p[j] + 0.01)) ** 2; }
   return [e, S];
 }
 const fmt = o => JSON.stringify(Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Array.isArray(v) ? v.map(x => +x.toFixed(3)) : typeof v === 'object' ? { mean: v.mean.map(x => +x.toFixed(3)), p: v.p.map(x => +x.toFixed(3)) } : +(+v).toFixed(3)])));
@@ -79,7 +81,8 @@ if (q.get('tune')) {
     for (const k of Object.keys(LIM)) {
       let moved = false;
       for (const sg of [1, -1]) {
-        const t = { ...p }; t[k] = Math.min(LIM[k][1], Math.max(LIM[k][0], p[k] ? p[k] * (1 + sg * step[k]) : step[k]));
+        const t = { ...p }; const additive = LIM[k][0] < 0;   // a signed parameter (an angle) steps by an amount, the rest by a ratio
+        t[k] = Math.min(LIM[k][1], Math.max(LIM[k][0], additive ? p[k] + sg * step[k] : p[k] ? p[k] * (1 + sg * step[k]) : step[k]));
         const [e, s2] = err(t);
         if (e < best) { best = e; p = t; S = s2; moved = true; break; }
       }
@@ -92,5 +95,5 @@ if (q.get('tune')) {
   await fetch(`/save?app=web&dir=out&name=look-${CHAR}.json`, { method: 'POST', body: JSON.stringify(p) });
   log('saved out/look-' + CHAR + '.json');
 }
-window.__done = true;
+window.__look = { stage, err, shot, stats, T, look, renderer, grade }; window.__done = true;
 </script></body></html>

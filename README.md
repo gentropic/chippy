@@ -14,8 +14,8 @@ through a control pipe.
 - **Mr Variogram**: a variogram model with eyes, in soft clay, and his experimental dots. He tries on models
   like outfits, paints kriged surfaces and, when he's feeling wizardy, splits into simulation realisations.
 
-**On the web:** [gentropic.org/chippy](https://gentropic.org/chippy/) has Mr Variogram drawn live in your
-browser (three.js, WebGL2), with balloons, questions and tips. In Chrome and Edge he can pop out into a small window
+**On the web:** [gentropic.org/chippy](https://gentropic.org/chippy/) has both characters drawn live in your
+browser (three.js, WebGL2), with balloons, questions and tips. In Chrome and Edge they can pop out into a small window
 that stays on top of your other apps. Nothing to install.
 
 Not affiliated with Microsoft. No Microsoft characters, art or sounds are included. The player can also load
@@ -85,4 +85,5 @@ The details (handles, menu, the JSON, and the renderer as its own program, `vari
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). Chip's studio lighting on the web (`web/env/studio-lit.hdr`) is made from Blender's bundled
+`studio.exr`, CC0, by Greg Zaal ([Poly Haven](https://polyhaven.com)).
