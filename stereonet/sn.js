@@ -41,7 +41,7 @@ boardTex.colorSpace = THREE.SRGBColorSpace;
 const edgeTex = canvasTex(256, 64, (x, w, h) => { const r = rng(3); x.fillStyle = '#3e2615'; x.fillRect(0, 0, w, h);
   for (let i = 0; i < 1500; i++) { x.fillStyle = `rgba(${r() < 0.5 ? '40,24,12' : '120,84,52'},${0.2 + r() * 0.3})`; x.fillRect(r() * w, r() * h, 1 + r() * 3, 1); } });
 edgeTex.colorSpace = THREE.SRGBColorSpace;
-const discTex = canvasTex(2048, 2048, (x, w) => drawNet(x, w, { paper: '#f6f3ea', margin: 0.02 }));
+const discTex = canvasTex(2048, 2048, (x, w) => drawNet(x, w, { paper: '#f6f3ea', margin: 0.02, minor: 'rgba(58,57,70,0.26)' }));   // light 2-degree lines: at sprite size they're a tint, the 10s carry it
 discTex.colorSpace = THREE.SRGBColorSpace; discTex.anisotropy = 8;
 
 // the acetate's ink: redrawn when the ink parameters change (the key is the rounded state)
@@ -234,6 +234,18 @@ export const IDLES = ['Idle1_1', 'IdleSideToSide', 'IdleEyeBrowRaise', 'IdleHead
 export const SOUNDS = ['pop', 'whoosh', 'tap', 'squeak', 'swish', 'chime', 'boing', 'click', 'snore', 'tick', 'whir'];
 export const EVSOUND = {};
 
-// ---------------- camera (the export camera) ----------------
-export const CAM = { pos: V3(0, 84, 360), target: V3(0, 74, 0), FW: 180, FH: 180, VIEW: 205 };   // room for hops, leans and Zzz
+// ---------------- camera (the export camera): angle B, three-quarter from front-right, a little above (Arthur, 2026-12-15) ----------------
+export const CAM = { pos: V3(190, 150, 290), target: V3(0, 66, 0), FW: 180, FH: 180, VIEW: 235 };
 CAM.fov = 2 * Math.atan(CAM.VIEW / 2 / CAM.pos.distanceTo(CAM.target)) * 180 / P;
+
+// ---------------- export for Blender: a frame's state, rounded (its JSON names the rendered PNG) ----------------
+const r3 = v => Math.round(v * 1000) / 1000, r2 = v => Math.round(v * 100) / 100;
+export const inkHash = p => { let h = 2166136261; for (const c of inkKey(p)) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return (h >>> 0).toString(16).padStart(8, '0'); };
+export function frameState(p) {
+  const fx = [];
+  if (p.zz > 0.01) [0, 1, 2].forEach(i => { const ph = ((p.zzT / 3 + i / 3) % 1 + 1) % 1, a = p.zz * Math.sin(ph * P);
+    if (a > 0.02) fx.push({ kind: 'z', c: [r2(30 + 14 * ph), r2(BOARD * 0.9 + 30 * ph), 0], size: r2(8 + 9 * ph), a: r2(a) }); });
+  return { gs: r3(p.gs), lean: r3(p.lean), roll: r3(p.roll), yaw: r3(p.yaw), t: [r2(p.tx), r2(p.ty), r2(p.tz)], sq: r3(p.sq), net: r3(p.net), ink: inkHash(p), fx };
+}
+export const DIMS = { BOARD, THICK, NETR, SHEET, SCREEN, CLIP, discZ: THICK / 2 + 0.3, screenZ: THICK / 2 + 1.0, inkZ: THICK / 2 + 1.05, tackZ: THICK / 2 + 1.1 };
+export { discTex, INKS };

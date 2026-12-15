@@ -18,7 +18,8 @@
   <select id="anim"></select><button id="play">play</button><button id="stop">stop</button>
   <label><input type="checkbox" id="idle" checked> idle life</label>
   <label><input type="checkbox" id="sound"> sound</label>
-  <button id="export">export for Chippy</button>
+  <button id="frames">export frames for Blender</button>
+  <button id="export">preview export for Chippy</button>
   <span id="st"></span>
 </div>
 <div id="stage"></div>
@@ -27,7 +28,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { saver, contactSheet, exportAgent } from '../agentkit/agentkit.js';
-import { world, REST, ANIMS, IDLES, stateAt, draw, SOUNDS, EVSOUND, CAM } from './sn.js';
+import { world, REST, ANIMS, IDLES, stateAt, draw, SOUNDS, EVSOUND, CAM, frameState, inkHash, drawInk, discTex, INKS, DIMS } from './sn.js';
 
 const save = saver('stereonet');
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
@@ -99,9 +100,33 @@ async function exportChippy() {
   layout(); busy = false; st.textContent = 'exported'; return out;
 }
 document.getElementById('export').onclick = exportChippy;
+// for Blender (blender/render_frames.py): every frame's state, deduplicated; one PNG per distinct ink state; the net
+async function exportFrames(step = 100) {
+  busy = true; play.name = null;
+  const uniq = [], byKey = new Map(), anims = [], inks = new Map();
+  for (const [n, a] of Object.entries(ANIMS)) {
+    const nf = Math.floor(a.dur / step) + 1, frames = [];
+    for (let i = 0; i < nf; i++) { const p = stateAt(a, i * step), f = frameState(p), s = JSON.stringify(f);
+      if (!inks.has(f.ink)) inks.set(f.ink, p);
+      let k = byKey.get(s); if (k === undefined) { k = uniq.length; uniq.push(f); byKey.set(s, k); } frames.push(k); }
+    const snd = a.events.map(ev => [Math.min(nf - 1, Math.round(ev.t / step)), SOUNDS.indexOf(EVSOUND[ev.name] ?? ev.name)]).filter(([, s]) => s >= 0);
+    anims.push({ name: n, frames, snd, loop: a.loop ? [Math.round(a.loop.at / step), Math.round(a.loop.to / step), Math.round(a.loop.p * 100)] : null, exit: a.exit ? Math.round(a.exit / step) : null });
+  }
+  const c = Object.assign(document.createElement('canvas'), { width: INKS, height: INKS }), x = c.getContext('2d');
+  let ok = true, i = 0;
+  for (const [h, p] of inks) { drawInk(x, INKS, p); ok = (await save(`ink-${h}.png`, await new Promise(r => c.toBlob(r, 'image/png')))) && ok; st.textContent = `ink ${++i}/${inks.size}`; }
+  ok = (await save('net.png', await new Promise(r => discTex.userData.c.toBlob(r, 'image/png')))) && ok;
+  const doc = { version: 1, step, size: [CAM.FW, CAM.FH], camera: { pos: CAM.pos.toArray(), target: CAM.target.toArray(), fov: CAM.fov }, dims: DIMS,
+    sounds: SOUNDS, states: STATES, anims, frames: uniq };
+  ok = (await save('frames.json', JSON.stringify(doc))) && ok;
+  busy = false; layout();
+  const r = { ok, anims: anims.length, frames: anims.reduce((s, a) => s + a.frames.length, 0), unique: uniq.length, inks: inks.size };
+  st.textContent = JSON.stringify(r); return r;
+}
+document.getElementById('frames').onclick = () => exportFrames();
 window.contact = (names = Object.keys(ANIMS), nf = 7, w = 170, h = 170) => { busy = true;
   return contactSheet({ renderer, scene, camera: cam, anims: ANIMS, names, renderAt: (a, t) => draw(stateAt(a, t)), nf, w, h, layout }).finally(() => busy = false); };
-window.__sn = { ANIMS, REST, playAnim, exportChippy, draw, stateAt, cam, controls };
+window.__sn = { ANIMS, REST, playAnim, exportChippy, exportFrames, draw, stateAt, cam, controls };
 
 // ---------------- loop ----------------
 let last = performance.now();
