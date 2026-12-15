@@ -2,7 +2,7 @@
 
 A desk assistant for Windows, in the spirit of the old Office assistants: a little character that sits on
 your desktop, plays animations, idles, talks in speech balloons, asks questions and answers to clicks. It
-comes with two characters of our own, and scripts and agents (including Claude, over MCP) can drive it
+comes with three characters of our own, and scripts and agents (including Claude, over MCP) can drive it
 through a control pipe.
 
 <p align="center">
@@ -13,9 +13,12 @@ through a control pipe.
 - **Chip**: a geologist's rock hammer on an outcrop, in forged steel and blue vinyl.
 - **Mr Variogram**: a variogram model with eyes, in soft clay, and his experimental dots. He tries on models
   like outfits, paints kriged surfaces and, when he's feeling wizardy, splits into simulation realisations.
+- **Mistereo**: a pocket field stereonet, a 10 cm hardboard board with a Schmidt net turning under clear acetate and a
+  brass tack. She doodles on her acetate in grease pencil, and she works as a real stereonet: ask her and she turns to
+  face you and you plot on her, the field way (below).
 
-**On the web:** [gentropic.org/chippy](https://gentropic.org/chippy/) has both characters drawn live in your
-browser (three.js, WebGL2), with balloons, questions and tips. In Chrome and Edge they can pop out into a small window
+**On the web:** [gentropic.org/chippy](https://gentropic.org/chippy/) has all three characters drawn live in your
+browser (three.js, WebGL2), with balloons, questions and tips, and Mistereo's stereonet tool. In Chrome and Edge they can pop out into a small window
 that stays on top of your other apps. Nothing to install.
 
 Not affiliated with Microsoft. No Microsoft characters, art or sounds are included. The player can also load
@@ -23,7 +26,7 @@ Microsoft Agent 2.0 characters converted from `.ACS` files you already have (`pl
 
 ## Quick start
 
-From the Releases page: unzip `chippy-win64.zip` somewhere, unzip `chip.zip` and/or `variogram.zip` into the
+From the Releases page: unzip `chippy-win64.zip` somewhere, unzip `chip.zip`, `variogram.zip` and/or `stereonet.zip` into the
 same folder (each makes its own subfolder), and run `chippy.exe`. Right-click him for the menu.
 
 ## Building
@@ -31,7 +34,7 @@ same folder (each makes its own subfolder), and run `chippy.exe`. Right-click hi
 - **Player** (`player/`): plain C against Win32, one file, no dependencies. With the MSVC build tools
   installed, run `player\build.cmd`: it writes `player\out\chippy.exe` (and `chippyc.exe`, the same program as a
   console app for scripts). Details, controls, the pipe protocol and the MCP server: [player/README.md](player/README.md).
-- **Characters** (`chip/`, `variogram/`): each is a three.js page that rigs and animates the character
+- **Characters** (`chip/`, `variogram/`, `stereonet/`): each is a three.js page that rigs and animates the character
   (`index.html`, served by `agentkit/serve.py`), a Blender script that renders every unique frame
   (`blender/render_frames.py`), a sound synthesiser (`mksounds.py`) and a packer (`pack.py`). See each
   character's README. The player finds characters built here at `<repo>\<character>\out\*.txt`.
@@ -40,9 +43,20 @@ same folder (each makes its own subfolder), and run `chippy.exe`. Right-click hi
   `agentkit/demo.py` makes the animated previews above from a character's manifest and `.pak`.
 - **Live renderer** (`variogram/live/vglive.c`): Mr Variogram (and a prototype Chip) in Direct3D 11, matched to the
   Cycles renders. `player\build.cmd` links it into the player for the fit mode; `variogram\live\build.cmd` builds
-  it on its own.
+  it on its own. `stereonet/live/snlive.c` is Mistereo in Direct3D 11: her animations (baked from her Blender export by
+  `stereonet/live/bake_anims.py`) and her stereonet tool; `player\build.cmd` links it in too.
 - **Web** (`web/`): the browser player, `chippy-web.js`. Serve the repo with `uv run agentkit/serve.py` and open
-  `http://127.0.0.1:8767/web/`. `web/look.html` compares the web look with the Cycles frames and can refit it.
+  `http://127.0.0.1:8767/web/`. `web/look.html` compares the web look with the Cycles frames and can refit it
+  (`?char=chip`, `?char=stereonet`).
+
+## Mistereo's stereonet tool
+
+Right-click Mistereo › **Use me as a stereonet** (on the web too). She turns to face you and grows, and you plot on her
+like a pocket stereonet in the field: turn the net (Alt+drag anywhere on it, the wheel, the arrow keys or the rim), click
+for a point, drag to trace along the net's great circle (Shift: its small circle; Ctrl: the whole circle; the modifiers
+act live while you drag). Enter submits the plot as JSON (trend/plunge, dip direction/dip; Schmidt net, lower
+hemisphere). Scripts and agents open it with `{"cmd": "stereonet"}` on the pipe, or `await chippy.stereonet()` on the
+web, optionally with lines and planes already plotted. Details: [player/README.md](player/README.md).
 
 ## Driving it
 
@@ -85,5 +99,6 @@ The details (handles, menu, the JSON, and the renderer as its own program, `vari
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). Chip's studio lighting on the web (`web/env/studio-lit.hdr`) is made from Blender's bundled
+MIT, see [LICENSE](LICENSE). Chip's and Mistereo's studio lighting (`web/env/studio-lit.hdr`, `web/env/stereonet-studio.hdr`, and the
+Direct3D renderers' baked environments) is made from Blender's bundled
 `studio.exr`, CC0, by Greg Zaal ([Poly Haven](https://polyhaven.com)).

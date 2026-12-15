@@ -127,6 +127,8 @@ const zs = [0, 1, 2].map(() => { const s = new THREE.Sprite(new THREE.SpriteMate
 
 // ---------------- posing ----------------
 let inkDrawn = null;
+export const redrawInk = () => { inkDrawn = null; };   // after someone else drew on the acetate (the web tool)
+export const inkMesh = () => ink;
 export function setPose(p) {
   world.visible = p.gs > 0.01; world.scale.setScalar(Math.max(0.001, p.gs));
   // she stands on her bottom edge, leaning back; roll pivots on that edge's centre, so a roll lifts one bottom corner
@@ -248,4 +250,4 @@ export function frameState(p) {
   return { gs: r3(p.gs), lean: r3(p.lean), roll: r3(p.roll), yaw: r3(p.yaw), t: [r2(p.tx), r2(p.ty), r2(p.tz)], sq: r3(p.sq), net: r3(p.net), ink: inkHash(p), fx };
 }
 export const DIMS = { BOARD, THICK, NETR, SHEET, SCREEN, CLIP, discZ: THICK / 2 + 0.3, screenZ: THICK / 2 + 1.0, inkZ: THICK / 2 + 1.05, tackZ: THICK / 2 + 1.1 };
-export { discTex, INKS };
+export { discTex, INKS, inkTex };   // the web player draws tool-mode ink into inkTex too

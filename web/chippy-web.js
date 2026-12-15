@@ -27,7 +27,14 @@ const CHARACTERS = {
       idles: ['IdleChip', 'Idle1_1', 'IdleSideToSide', 'IdleEyeBrowRaise', 'IdleHeadScratch', 'IdleFingerTap', 'Thinking'] };
   },
 };
-export const CHARACTER_NAMES = { variogram: 'Mr Variogram', chip: 'Chip' };
+CHARACTERS.stereonet = async () => {
+  const look = await import('./stereonet-look.js');
+  const stage = await look.stereonetStage({ ...look.LOOK }), S = stage.S;
+  return { name: 'Mistereo', stage, look, ANIMS: S.ANIMS, REST: S.REST, stateAt: stage.stateAt, sampleAnim, SOUNDS: S.SOUNDS, EVSOUND: S.EVSOUND,
+    sounds: new URL('./sounds/stereonet/', import.meta.url),   // stereonet/mksounds.py's output, copied here for the web
+    idles: S.IDLES };
+};
+export const CHARACTER_NAMES = { variogram: 'Mr Variogram', chip: 'Chip', stereonet: 'Mistereo' };
 
 const CSS = `
 .chippy{position:fixed;z-index:2147483000;user-select:none;-webkit-user-select:none;font:13px Tahoma,"MS Sans Serif",Verdana,sans-serif}
@@ -90,6 +97,27 @@ export class Chippy {
     return true;
   }
 
+  render() { this.grade.render(this.renderer, this.ch.stage.scene, this.ch.stage.camera, this.ch.stage.look); }
+  /** Resize the character's canvas (CSS px); the bottom-right corner stays put. */
+  resize(w, h) {
+    const dpr = Math.min(3, this.win.devicePixelRatio || 1), r = this.el.getBoundingClientRect();
+    if (this.el.style.left) Object.assign(this.el.style, { left: (r.right - w) + 'px', top: (r.bottom - h) + 'px' });
+    this.W = w; this.H = h; this.renderer.setSize(w, h);
+    this.grade.target.dispose(); this.grade = makeGrade(w * dpr, h * dpr);
+    const c = this.ch.stage.camera; c.aspect = w / h; c.updateProjectionMatrix();
+    this.dirty = true;
+  }
+  /** Mistereo only: she becomes a pocket stereonet you plot on, optionally opened with {lines, planes} already plotted (as the
+   *  pipe's stereonet command). Resolves {submitted, plot?} when you submit (Enter) or close (Esc). */
+  async stereonet({ size = 'medium', lines, planes } = {}) {
+    if (this.charName !== 'stereonet') throw new Error('the stereonet tool needs Mistereo: chippy.character("stereonet") first');
+    if (this.tool) throw new Error('the stereonet tool is already open');
+    this.closeBalloon(); this.play = null;
+    const { StereonetTool } = await import('./stereonet-tool.js');
+    this.tool = new StereonetTool(this);
+    return this.tool.open(size, { lines, planes });
+  }
+
   // ---------------------------------------------------------------- animation
   animate(name) {
     const a = this.ch.ANIMS[name];
@@ -111,6 +139,7 @@ export class Chippy {
   }
 
   frame(now) {
+    if (this.tool) { this.tool.frame(now); return; }
     let p = { ...this.ch.REST }, a = null, t = now, drawIt = this.dirty;
     const pl = this.play;
     if (pl) {
@@ -127,8 +156,9 @@ export class Chippy {
     if (!this.play && this.idleOn && now > this.nextIdle && !this.busy) this.animate(this.ch.idles[Math.floor(Math.random() * this.ch.idles.length)]);
     if (!drawIt) return;   // nothing moved: no frame
     this.dirty = false;
+    this.lastPose = p;
     this.ch.stage.draw(this.ch.stateAt(a, a ? Math.min(t, a.dur) : now, p));
-    this.grade.render(this.renderer, this.ch.stage.scene, this.ch.stage.camera, this.ch.stage.look);
+    this.render();
   }
   loop() {
     const tick = now => { this.frame(now); this.raf = this.win.requestAnimationFrame(tick); };
@@ -225,6 +255,7 @@ export class Chippy {
     const item = (label, fn) => { const d = this.doc.createElement('div'); d.textContent = label; d.onclick = () => { m.remove(); fn(); }; m.appendChild(d); };
     const sep = () => m.appendChild(this.doc.createElement('hr'));
     if (this.canPopOut) item(this.pip ? 'Back into the page' : 'Pop out (stays on top)', () => this.pip ? this.pip.close() : this.popOut());
+    if (this.charName === 'stereonet') item('Use me as a stereonet (plot on me)', () => this.stereonet().then(r => { if (r.submitted) this.say(`Plotted ${['lines', 'planes', 'arcs', 'small_circles', 'small_circle_arcs'].reduce((n, k) => n + r.plot[k].length, 0)} things. (chippy.stereonet() returns them to scripts.)`, { wait: false }); }));
     item(this.idleOn ? 'Idle animations: on' : 'Idle animations: off', () => { this.idleOn = !this.idleOn; });
     item(this.mute ? 'Sound: off' : 'Sound: on', () => { this.mute = !this.mute; });
     for (const [k, n] of Object.entries(CHARACTER_NAMES)) if (k !== this.charName) item('Switch to ' + n, () => this.character(k));

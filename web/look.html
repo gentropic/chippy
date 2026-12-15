@@ -12,8 +12,9 @@
 <script type="module">
 import * as THREE from 'three';
 const q = new URLSearchParams(location.search), CHAR = q.get('char') || 'variogram';
-const mod = await import(CHAR === 'chip' ? './chip-look.js' : './variogram-look.js');
-const stageFn = CHAR === 'chip' ? mod.chipStage : mod.variogramStage;
+const MODS = { chip: ['./chip-look.js', 'chipStage'], variogram: ['./variogram-look.js', 'variogramStage'], stereonet: ['./stereonet-look.js', 'stereonetStage'] };
+const mod = await import(MODS[CHAR][0]);
+const stageFn = mod[MODS[CHAR][1]];
 const look = { ...mod.LOOK, ...(q.get('look') ? JSON.parse(q.get('look')) : {}) };
 const stage = await stageFn(look);
 const [W, H] = [stage.size[0] * 2, stage.size[1] * 2];
@@ -63,7 +64,7 @@ function shot(l) {
   scratch.clearRect(0, 0, W, H); scratch.drawImage(renderer.domElement, 0, 0);
   return scratch.getImageData(0, 0, W, H).data;
 }
-const WEIGHTS = CHAR === 'chip' ? { grip: 1, steel: 2, white: 1, black: 0.3, rock: 2 } : { body: 2, white: 1, dot: 1 };
+const WEIGHTS = CHAR === 'stereonet' ? { board: 2, net: 1.5, brass: 0.5 } : CHAR === 'chip' ? { grip: 1, steel: 2, white: 1, black: 0.3, rock: 2 } : { body: 2, white: 1, dot: 1 };
 function err(l) {
   const S = stats(shot(l)); let e = 0;
   for (const [k, w] of Object.entries(WEIGHTS)) { if (!S[k]) continue;

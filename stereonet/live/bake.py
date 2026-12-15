@@ -11,6 +11,7 @@ carry all of it; the diffuse SH carries the HDRI only (the renderer lights the k
 Directions are Blender's (z up), as in Chip's file.
 
   uv run bake.py [blender install dir]
+  uv run bake.py --web [blender install dir]   the web player's studio (../../web/env/stereonet-studio.hdr)
 """
 import math
 import pathlib
@@ -100,5 +101,34 @@ def main(blender):
     print("out/sn-studio.env", [(k, round(L, 1)) for k, _, L in lights()])
 
 
+def web_env(blender, w=512, h=256):
+    """For the web player (../../web/env/stereonet-studio.hdr): her studio (the HDRI turned 180, key and rim painted in) in
+    three.js's equirect orientation (u = atan2(z, x) / 2pi + 0.5, v = asin(y) / pi + 0.5, top row = up; three.js (x, y, z) =
+    Blender (x, -z, y)). The strip is a RectAreaLight there. Lights are placed relative to her board, as for snlive."""
+    import glob, os
+    sys.path.insert(0, str(HERE.parents[1] / "chip" / "live"))
+    exr = next(iter(glob.glob(os.path.join(blender, "*", "datafiles", "studiolights", "world", "studio.exr"))))
+    src = np.roll(chip.read_exr(exr) * 0.5, chip.read_exr(exr).shape[1] // 2, axis=1)
+    SH, SW, _ = src.shape
+    u = (np.arange(w) + 0.5) / w; v = 1 - (np.arange(h) + 0.5) / h
+    phi, lat = np.meshgrid((u - 0.5) * 2 * np.pi, (v - 0.5) * np.pi)
+    x, y, z = np.cos(lat) * np.cos(phi), np.sin(lat), np.cos(lat) * np.sin(phi)
+    Bd = np.stack([x, -z, y], -1)
+    su = np.arctan2(Bd[..., 1], -Bd[..., 0]) / (2 * np.pi) + 0.5
+    sv = 0.5 - np.arcsin(np.clip(Bd[..., 2], -1, 1)) / np.pi
+    img = src[np.clip((sv * SH).astype(int), 0, SH - 1), np.clip((su * SW).astype(int), 0, SW - 1)]
+    for kind, prm, L in lights():
+        if kind != "disc": continue
+        d0, ang = prm
+        a = np.arccos(np.clip(Bd @ d0, -1, 1))
+        img += np.clip((ang - a) / (ang * 0.25) + 0.5, 0, 1)[..., None] * L
+    out = HERE.parents[1] / "web" / "env"; out.mkdir(exist_ok=True)
+    chip.write_hdr(out / "stereonet-studio.hdr", img)
+    print(f"web/env/stereonet-studio.hdr {w}x{h}: mean {img.mean((0, 1)).round(3)}, max {img.max():.1f}")
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--web"]:
+        web_env(sys.argv[2] if len(sys.argv) > 2 else r"C:\Program Files\Blender Foundation\Blender 5.3")
+        sys.exit()
     main(sys.argv[1] if len(sys.argv) > 1 else r"C:\Program Files\Blender Foundation\Blender 5.3")

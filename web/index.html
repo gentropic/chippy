@@ -13,10 +13,14 @@
 </head><body><main>
 <h1>Chippy, on the web</h1>
 <p class="sub">A desk assistant in the spirit of the old Office assistants, drawn live in your browser.</p>
-<p>Two characters of our own: <b>Mr Variogram</b>, a variogram model with eyes, in soft clay, and <b>Chip</b>, a geologist's
-rock hammer on an outcrop. <button id="who">Switch to Chip</button></p>
-<p>He's in the bottom-right corner. Drag him around; right-click him for animations, sound and idles. In Chrome or Edge,
-<b>Pop out</b> puts him in a small window that stays on top of your other apps.</p>
+<p>Three characters of our own: <b>Mr Variogram</b>, a variogram model with eyes, in soft clay, <b>Chip</b>, a geologist's
+rock hammer on an outcrop, and <b>Mistereo</b>, a pocket field stereonet.
+<select id="who"><option value="variogram">Mr Variogram</option><option value="chip">Chip</option><option value="stereonet">Mistereo</option></select>
+<button id="plot" hidden>Use her as a stereonet</button></p>
+<p>The character is in the bottom-right corner. Drag them around; right-click for animations, sound and idles (and, with
+Mistereo, <b>Use me as a stereonet</b>: turn the net with Alt+drag or the wheel, click for a point, drag to trace along it,
+Shift for small circles, Ctrl for whole circles, Enter to submit). In Chrome or Edge,
+<b>Pop out</b> puts them in a small window that stays on top of your other apps.</p>
 <p>
   <button id="say">Say something</button>
   <button id="ask">Ask a question</button>
@@ -28,7 +32,8 @@ rock hammer on an outcrop. <button id="who">Switch to Chip</button></p>
 </p>
 <p id="out"></p>
 <p>Scripts on the page drive him with <code>chippy.say(text)</code>, <code>chippy.choose(question, options)</code>,
-<code>chippy.tip(text)</code>, <code>chippy.animate(name)</code>, <code>chippy.character('chip')</code>.
+<code>chippy.tip(text)</code>, <code>chippy.animate(name)</code>, <code>chippy.character('chip')</code>, and with Mistereo
+<code>await chippy.stereonet()</code>, which returns what you plotted.
 Sound starts off; right-click › Sound turns it on.</p>
 
 <h2>Mr Variogram fits variograms</h2>
@@ -49,12 +54,13 @@ then press Enter or right-click › Submit. The model comes back as JSON.</p>
 </main>
 <script type="module">
 import { Chippy } from './chippy-web.js';
-const start = new URLSearchParams(location.search).get('char') === 'chip' ? 'chip' : 'variogram';
+const q = new URLSearchParams(location.search).get('char'), start = ['chip', 'stereonet'].includes(q) ? q : 'variogram';
 const chippy = window.chippy = await Chippy.create({ character: start });
-const who = document.getElementById('who'), other = () => chippy.charName === 'chip' ? 'variogram' : 'chip';
-const label = () => { who.textContent = 'Switch to ' + (other() === 'chip' ? 'Chip' : 'Mr Variogram'); };
-label(); who.onclick = async () => { who.disabled = true; await chippy.character(other()); label(); who.disabled = false; };
 const out = s => document.getElementById('out').textContent = s;
+const who = document.getElementById('who'), plotBtn = document.getElementById('plot');
+const sync = () => { who.value = chippy.charName; plotBtn.hidden = chippy.charName !== 'stereonet'; };
+sync(); who.onchange = async () => { who.disabled = true; await chippy.character(who.value); sync(); who.disabled = false; };
+plotBtn.onclick = async () => { const r = await chippy.stereonet(); out(r.submitted ? 'Plot: ' + JSON.stringify(r.plot) : 'Closed without submitting.'); };
 chippy.onClick = () => chippy.say(`Hi! I'm ${chippy.ch.name}. Right-click me for more.`);
 document.getElementById('say').onclick = () => chippy.say("It looks like you're writing a letter. I'll be over here if you need me.");
 document.getElementById('ask').onclick = async () => { const r = await chippy.choose("It looks like you're looking for a drill hole. Would you like help?",
