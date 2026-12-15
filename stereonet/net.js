@@ -78,3 +78,40 @@ export function dot(x, s, [u, v], { r = 0.009, margin = 0.04, color = 'rgba(52,5
   const R = s / 2 * (1 - margin), c = s / 2;
   x.fillStyle = color; x.beginPath(); x.arc(c + u * R, c - v * R, s * r, 0, 2 * Math.PI); x.fill();
 }
+
+// ---------------- more geometry for her plots ----------------
+const norm = v => { const l = Math.hypot(...v); return v.map(c => c / l); };
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+/** Trend and plunge (degrees) of a direction, pointed into the lower hemisphere. */
+export function trendPlunge(v) { let [x, y, z] = norm(v); if (z < 0) { x = -x; y = -y; z = -z; }
+  return [((Math.atan2(x, y) / D) + 360) % 360, Math.asin(Math.min(1, z)) / D]; }
+/** The plane (dip direction, dip) whose pole is this direction. */
+export function planeOfPole(v) { const [t, p] = trendPlunge(v); return [(t + 180) % 360, 90 - p]; }
+/** A small circle: the cone of half-angle `half` (degrees) about a line, as net points (lower hemisphere; keep it there). */
+export function smallCircle(trend, plunge, half, n = 72) {
+  const a = lineVec(trend, plunge), u = norm(cross(a, Math.abs(a[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0])), w = cross(a, u), out = [];
+  for (let i = 0; i <= n; i++) { const t = 2 * Math.PI * i / n, c = Math.cos(half * D), s = Math.sin(half * D);
+    out.push(project(a.map((ai, k) => ai * c + (u[k] * Math.cos(t) + w[k] * Math.sin(t)) * s))); }
+  return out;
+}
+/** Planes containing a line (a fold axis): `n` of them, fanned evenly; returns [dipDir, dip] pairs (the beta diagram). */
+export function planesThrough(trend, plunge, n = 4, phase = 0.3) {
+  const a = lineVec(trend, plunge), u = norm(cross(a, [0, 0, 1])), w = cross(a, u), out = [];
+  for (let i = 0; i < n; i++) { const f = phase + Math.PI * i / n; out.push(planeOfPole(u.map((ui, k) => ui * Math.cos(f) + w[k] * Math.sin(f)))); }
+  return out;
+}
+/** Three orthogonal axes (an ellipsoid's), turned about the vertical by `rot` degrees: [[trend, plunge] x 3]. */
+export function ellipsoidAxes(rot = 0, [t1, p1] = [30, 15], tilt = 20) {
+  const a = lineVec(t1 + rot, p1), up = [0, 0, -1];
+  let b = norm(cross(a, up)); const c0 = cross(a, b);
+  const tt = tilt * D, b2 = b.map((bi, k) => bi * Math.cos(tt) + c0[k] * Math.sin(tt)), c = cross(a, b2);
+  return [a, b2, c].map(trendPlunge);
+}
+/** A rose diagram of strikes: `bins` (count per 10-degree bin, 18 of them, 0-180), drawn as bidirectional wedges, grown by k. */
+export function drawRose(x, s, bins, { k = 1, margin = 0.04, fill = 'rgba(40,110,200,0.35)', stroke = 'rgba(30,80,160,0.85)' } = {}) {
+  const R = s / 2 * (1 - margin), c = s / 2, mx = Math.max(...bins);
+  x.fillStyle = fill; x.strokeStyle = stroke; x.lineWidth = s * 0.0018;
+  bins.forEach((n, i) => { const r = R * 0.92 * Math.sqrt(n / mx) * k; if (r < 1) return;
+    for (const base of [i * 10, i * 10 + 180]) { const a0 = (base - 90) * D, a1 = (base + 10 - 90) * D;
+      x.beginPath(); x.moveTo(c, c); x.arc(c, c, r, a0, a1); x.closePath(); x.fill(); x.stroke(); } });
+}

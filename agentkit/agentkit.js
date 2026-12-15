@@ -130,7 +130,8 @@ export async function contactSheet({ renderer, scene, camera, anims, names, rend
 
 // ---------------- export for chippy.exe: atlas (32-bit BMP, straight alpha) + manifest (.txt) ----------------
 export async function exportAgent({ renderer, scene, camera, anims, names = Object.keys(anims), renderAt, states, sounds, evsound = {},
-  FW, FH, SS = 3, step = 100, balloon = 'BALLOON 2 28 0 0 0 255 255 225 0 0 0 -13 400 MS Sans Serif', save, base, progress = () => {} }) {
+  FW, FH, SS = 3, step = 100, balloon = 'BALLOON 2 28 0 0 0 255 255 225 0 0 0 -13 400 MS Sans Serif', save, base, progress = () => {}, format = 'bmp' }) {
+  // format 'pak': the sprites go straight into <base>.pak (an index + one PNG per unique frame, spak.py's layout), no BMP atlas
   const keep = renderer.getPixelRatio(); renderer.setPixelRatio(1); renderer.setSize(FW * SS, FH * SS, false);
   const mid = Object.assign(document.createElement('canvas'), { width: FW * 2, height: FH * 2 }).getContext('2d');
   const small = Object.assign(document.createElement('canvas'), { width: FW, height: FH }).getContext('2d', { willReadFrequently: true });
@@ -158,6 +159,23 @@ export async function exportAgent({ renderer, scene, camera, anims, names = Obje
     manifest.push([n, frames]); progress(`${n} (${uniq.length} unique frames)`);
   }
   const cols = Math.floor(4096 / FW), rows = Math.ceil(uniq.length / cols), AW = cols * FW, AH = rows * FH;
+  const pos = k => `${(k % cols) * FW} ${Math.floor(k / cols) * FH}`;
+  const txt = [`CHAR ${FW} ${FH} ${sounds.length} ${manifest.length}`, balloon,
+    ...Object.entries(states).map(([s, l]) => `STATE ${s} ${l.length} ${l.join(' ')}`),
+    ...manifest.flatMap(([n, fr]) => [`ANIM ${n} 2 - ${fr.length}`,
+      ...fr.map(f => `F ${step / 10} ${pos(f.k)} ${f.snd} ${f.exit} ${f.br.length} ${f.br.flat().join(' ')}`.trimEnd())])].join('\n') + '\n';
+  if (format === 'pak') {
+    const cv = new OffscreenCanvas(FW, FH), cx = cv.getContext('2d'), pngs = [];
+    for (let i = 0; i < uniq.length; i++) { cx.putImageData(uniq[i], 0, 0); pngs.push(new Uint8Array(await (await cv.convertToBlob({ type: 'image/png' })).arrayBuffer()));
+      if (i % 50 === 0) progress(`png ${i}/${uniq.length}`); }
+    const n = pngs.length, head = 24 + (n + 1) * 4, hv = new DataView(new ArrayBuffer(head));
+    [0x53, 0x50, 0x41, 0x4b].forEach((c, i) => hv.setUint8(i, c));
+    [1, FW, FH, cols, n].forEach((v, i) => hv.setUint32(4 + i * 4, v, true));
+    let off = head; pngs.forEach((b, i) => { hv.setUint32(24 + i * 4, off, true); off += b.length; }); hv.setUint32(24 + n * 4, off, true);
+    const ok = save ? (await save(`${base}.pak`, new Blob([hv.buffer, ...pngs]))) && (await save(`${base}.txt`, txt)) : true;
+    renderer.setPixelRatio(keep);
+    return { ok, anims: manifest.length, frames: manifest.reduce((s, [, f]) => s + f.length, 0), unique: uniq.length, mb: +(off / 1e6).toFixed(1), clipped };
+  }
   const bmp = new Uint8Array(54 + AW * AH * 4), dv = new DataView(bmp.buffer);
   bmp[0] = 66; bmp[1] = 77; dv.setUint32(2, bmp.length, true); dv.setUint32(10, 54, true); dv.setUint32(14, 40, true);
   dv.setInt32(18, AW, true); dv.setInt32(22, AH, true); dv.setUint16(26, 1, true); dv.setUint16(28, 32, true); dv.setUint32(34, AW * AH * 4, true);
@@ -165,11 +183,6 @@ export async function exportAgent({ renderer, scene, camera, anims, names = Obje
   uniq.forEach((img, k) => { const cx = (k % cols) * FW, cy = Math.floor(k / cols) * FH, d = img.data;
     for (let y = 0; y < FH; y++) { let o = 54 + ((AH - 1 - (cy + y)) * AW + cx) * 4, s = y * FW * 4;
       for (let x = 0; x < FW; x++, o += 4, s += 4) { bmp[o] = d[s + 2]; bmp[o + 1] = d[s + 1]; bmp[o + 2] = d[s]; bmp[o + 3] = d[s + 3]; } } });
-  const pos = k => `${(k % cols) * FW} ${Math.floor(k / cols) * FH}`;
-  const txt = [`CHAR ${FW} ${FH} ${sounds.length} ${manifest.length}`, balloon,
-    ...Object.entries(states).map(([s, l]) => `STATE ${s} ${l.length} ${l.join(' ')}`),
-    ...manifest.flatMap(([n, fr]) => [`ANIM ${n} 2 - ${fr.length}`,
-      ...fr.map(f => `F ${step / 10} ${pos(f.k)} ${f.snd} ${f.exit} ${f.br.length} ${f.br.flat().join(' ')}`.trimEnd())])].join('\n') + '\n';
   const ok = save ? (await save(`${base}.bmp`, new Blob([bmp]))) && (await save(`${base}.txt`, txt)) : true;
   renderer.setPixelRatio(keep);
   return { ok, anims: manifest.length, frames: manifest.reduce((s, [, f]) => s + f.length, 0), unique: uniq.length, atlas: [AW, AH], mb: +(bmp.length / 1e6).toFixed(1), clipped };

@@ -1,214 +1,113 @@
 <!doctype html>
-<!-- Mistereo (she), model sheet v2: a field stereonet as a character, no face. A hardboard board, a Schmidt net glued on,
-     a thumbtack through the centre, and tracing paper pinned on top (variant A); or the net turning under a fixed clear
-     acetate screen (variant B). She acts by moving: the paper turns about the tack, the board tilts and hops, a pencil plots.
-     Our own design. ?sheet=1 renders the model sheet to sheet/stereonet-model-sheet-v2.png (via agentkit/serve.py). -->
+<!-- Mistereo (she): a pocket field stereonet. This page is her rig, her animation keys (sn.js) and a preview, plus the export
+     for chippy.exe. No face: the board leans, rolls, hops and turns; the net turns under a fixed acetate screen; her marks
+     are grease pencil on the acetate. Our own design. Model sheets v0-v2 are in sheet/ (v2: the pocket size, clipped corners;
+     the sheet code is in git history, 393e877).
+     Export for Chippy: out/stereonet.pak + .txt and out/stereonet@2x.pak + .txt, written straight as .pak; her sounds are
+     out/sounds/ from mksounds.py. Chippy finds her at <repo>/stereonet/out/stereonet.txt. -->
 <html><head><meta charset="utf-8"><title>Mistereo</title>
-<style>body{margin:0;background:#fff;font:13px system-ui;overflow:hidden} #stage{position:fixed;inset:0}
-#ui{position:fixed;left:8px;top:8px;z-index:2;display:flex;gap:6px;align-items:center}</style>
+<style>
+  body{margin:0;background:#fff;font:13px system-ui;overflow:hidden}
+  #ui{position:fixed;left:8px;top:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;max-width:90vw;z-index:2}
+  button,select{font:inherit;padding:3px 8px} #stage{position:fixed;inset:0} #st{font:12px ui-monospace,monospace}
+</style>
 <script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.170.0/build/three.module.js",
  "three/addons/":"https://unpkg.com/three@0.170.0/examples/jsm/"}}</script>
 </head><body>
-<div id="ui"><label><input type="radio" name="v" value="A" checked> A: tracing paper</label>
-<label><input type="radio" name="v" value="B"> B: net under acetate</label> <button id="sheet">model sheet</button> <span id="st"></span></div>
+<div id="ui">
+  <select id="anim"></select><button id="play">play</button><button id="stop">stop</button>
+  <label><input type="checkbox" id="idle" checked> idle life</label>
+  <label><input type="checkbox" id="sound"> sound</label>
+  <button id="export">export for Chippy</button>
+  <span id="st"></span>
+</div>
 <div id="stage"></div>
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { P, clamp, lerp, V3, hash, rng, canvasTex, saver } from '../agentkit/agentkit.js';
-import { drawNet, greatCircle, pole, pencil, dot } from './net.js';
+import { saver, contactSheet, exportAgent } from '../agentkit/agentkit.js';
+import { world, REST, ANIMS, IDLES, stateAt, draw, SOUNDS, EVSOUND, CAM } from './sn.js';
 
 const save = saver('stereonet');
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
 renderer.setPixelRatio(devicePixelRatio); renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.AgXToneMapping; renderer.toneMappingExposure = 1.1;
 document.getElementById('stage').appendChild(renderer.domElement);
-const scene = new THREE.Scene();
-scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
-scene.environmentIntensity = 0.8;
+const scene = new THREE.Scene(); scene.add(world);
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture; scene.environmentIntensity = 0.8;
 const key = new THREE.DirectionalLight('#fff4e6', 2.2); key.position.set(-80, 160, 140); key.castShadow = true;
-Object.assign(key.shadow.camera, { left: -120, right: 120, top: 160, bottom: -40, near: 1, far: 500 }); key.shadow.mapSize.set(2048, 2048); key.shadow.radius = 5; key.shadow.bias = -0.0004;
+Object.assign(key.shadow.camera, { left: -150, right: 150, top: 180, bottom: -60, near: 1, far: 600 }); key.shadow.mapSize.set(2048, 2048); key.shadow.radius = 5; key.shadow.bias = -0.0004;
 scene.add(key);
 { const f = new THREE.DirectionalLight('#dfe8ff', 0.6); f.position.set(140, 40, 90); scene.add(f); }
-const floor = new THREE.Mesh(new THREE.PlaneGeometry(600, 600), new THREE.ShadowMaterial({ opacity: 0.16 })); floor.rotation.x = -P / 2; floor.receiveShadow = true; scene.add(floor);
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(800, 800), new THREE.ShadowMaterial({ opacity: 0.16 })); floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
 
-// ---------------- sizes (page units; 12 units = 1 cm: a pocket field stereonet, a 10 cm board, an 8 cm net) ----------------
-const BOARD = 120, THICK = 3.6, NETR = 48, SHEET = 110, PAPER = 102, CLIP = 18;   // CLIP: the clipped corners
-
-// ---------------- textures ----------------
-const TEX = 1024;
-// hardboard: the smooth face is a warm mid brown with a pressed-fibre mottle and fine dark flecks
-const boardTex = canvasTex(TEX, TEX, (x, w, h) => {
-  const r = rng(7); x.fillStyle = '#4f321d'; x.fillRect(0, 0, w, h);
-  for (let i = 0; i < 2600; i++) { const px = r() * w, py = r() * h, s = 6 + r() * 40; x.fillStyle = `rgba(${r() < 0.5 ? '38,22,10' : '112,76,46'},${0.05 + r() * 0.08})`;
-    x.beginPath(); x.ellipse(px, py, s, s * (0.3 + r() * 0.7), r() * P, 0, 2 * P); x.fill(); }
-  for (let i = 0; i < 9000; i++) { x.fillStyle = `rgba(35,22,12,${0.15 + r() * 0.35})`; x.fillRect(r() * w, r() * h, 1 + r() * 2, 1 + r() * 1.5); }
-});
-boardTex.colorSpace = THREE.SRGBColorSpace;
-const edgeTex = canvasTex(256, 64, (x, w, h) => { const r = rng(3); x.fillStyle = '#3e2615'; x.fillRect(0, 0, w, h);
-  for (let i = 0; i < 1500; i++) { x.fillStyle = `rgba(${r() < 0.5 ? '40,24,12' : '120,84,52'},${0.2 + r() * 0.3})`; x.fillRect(r() * w, r() * h, 1 + r() * 3, 1); } });
-edgeTex.colorSpace = THREE.SRGBColorSpace;
-// the printed net, on slightly warm paper
-const netTex = canvasTex(2048, 2048, (x, w) => drawNet(x, w, { margin: 1 - NETR / (SHEET / 2) }));
-netTex.colorSpace = THREE.SRGBColorSpace; netTex.anisotropy = 8;
-// the net alone on a card disc (variant B)
-const discTex = canvasTex(2048, 2048, (x, w) => { drawNet(x, w, { paper: '#f6f3ea', margin: 0.02 }); });
-discTex.colorSpace = THREE.SRGBColorSpace; discTex.anisotropy = 8;
-
-// tracing paper: off-white with a fibre cloud in its alpha, and pencil on it. Plotted marks in net coordinates.
-const PLOTS = { planes: [[40, 50], [130, 30], [260, 65]], poles: [[40, 50], [130, 30], [260, 65], [300, 20], [75, 80], [200, 45]] };
-const margin = 1 - NETR / (PAPER / 2);
-function drawPaper(x, w, { marks = 1, plot = 1 } = {}) {
-  const r = rng(11);
-  x.clearRect(0, 0, w, w);
-  x.fillStyle = 'rgba(246,247,244,0.38)'; x.fillRect(0, 0, w, w);
-  for (let i = 0; i < 2200; i++) { const s = 8 + r() * 50; x.fillStyle = `rgba(255,255,252,${0.02 + r() * 0.035})`;
-    x.beginPath(); x.ellipse(r() * w, r() * w, s, s * 0.6, r() * P, 0, 2 * P); x.fill(); }
-  for (let i = 0; i < 1400; i++) { x.strokeStyle = `rgba(235,235,228,${0.15 + r() * 0.2})`; x.lineWidth = 1; const px = r() * w, py = r() * w, a = r() * P, l = 6 + r() * 14;
-    x.beginPath(); x.moveTo(px, py); x.lineTo(px + Math.cos(a) * l, py + Math.sin(a) * l); x.stroke(); }
-  if (!marks) return;
-  // the north index: a tick and an N at the top of the primitive, and the primitive traced lightly
-  const c = w / 2, R = c * (1 - margin);
-  x.strokeStyle = 'rgba(52,52,60,0.55)'; x.lineWidth = w * 0.0015; x.beginPath(); x.arc(c, c, R, 0, 2 * P); x.stroke();
-  x.strokeStyle = 'rgba(52,52,60,0.9)'; x.lineWidth = w * 0.003; x.beginPath(); x.moveTo(c, c - R * 1.02); x.lineTo(c, c - R * 1.12); x.stroke();
-  x.fillStyle = 'rgba(52,52,60,0.9)'; x.font = `600 ${w * 0.05}px Georgia, serif`; x.textAlign = 'center'; x.fillText('N', c, c - R * 1.14);
-  x.lineWidth = w * 0.002; x.beginPath(); x.moveTo(c - w * 0.012, c); x.lineTo(c + w * 0.012, c); x.moveTo(c, c - w * 0.012); x.lineTo(c, c + w * 0.012); x.stroke();
-  PLOTS.planes.forEach(([dd, dp], i) => pencil(x, w, greatCircle(dd, dp), { margin, seed: 3 + i, width: 0.0042, alpha: 0.9, upTo: clamp(plot * 3 - i, 0, 1) }));
-  if (plot >= 1) PLOTS.poles.forEach(([dd, dp]) => dot(x, w, pole(dd, dp), { margin, r: 0.011 }));
+// ---------------- sounds ----------------
+let AC = null; const buffers = {};
+async function sound(name) {
+  if (!document.getElementById('sound').checked) return;
+  const i = SOUNDS.indexOf(EVSOUND[name] ?? name); if (i < 0) return;
+  AC ??= new AudioContext(); buffers[i] ??= fetch(`out/sounds/${i}.wav`).then(r => r.arrayBuffer()).then(b => AC.decodeAudioData(b)).catch(() => null);
+  const b = await buffers[i]; if (!b) return; const s = AC.createBufferSource(); s.buffer = b; s.connect(AC.destination); s.start();
 }
-const paperTex = canvasTex(1536, 1536, (x, w) => drawPaper(x, w)); paperTex.colorSpace = THREE.SRGBColorSpace; paperTex.anisotropy = 8;
-// acetate (variant B): clear, with a red index line and grease-pencil marks
-const acetateTex = canvasTex(1536, 1536, (x, w) => { const c = w / 2, R = c * (1 - margin);
-  x.clearRect(0, 0, w, w); x.strokeStyle = 'rgba(200,40,40,0.9)'; x.lineWidth = w * 0.003; x.beginPath(); x.moveTo(c, c - R * 1.1); x.lineTo(c, c - R * 0.94); x.stroke();
-  x.fillStyle = 'rgba(200,40,40,0.9)'; x.font = `600 ${w * 0.045}px Georgia, serif`; x.textAlign = 'center'; x.fillText('N', c, c - R * 1.13);
-  PLOTS.planes.slice(0, 2).forEach(([dd, dp], i) => { x.save(); pencil(x, w, greatCircle(dd, dp), { margin, seed: 9 + i, width: 0.003, alpha: 0.8 }); x.restore(); }); });
-acetateTex.colorSpace = THREE.SRGBColorSpace;
 
-// ---------------- the model ----------------
-const root = new THREE.Group(); scene.add(root);          // stands on its bottom edge; leans back
-const board = new THREE.Group(); root.add(board);          // the board's centre; z = toward the viewer
-function clipped(w, h, c) {   // a square with its corners clipped off (straight cuts)
-  const s = new THREE.Shape(), x = w / 2, y = h / 2;
-  s.moveTo(-x + c, -y); s.lineTo(x - c, -y); s.lineTo(x, -y + c); s.lineTo(x, y - c); s.lineTo(x - c, y); s.lineTo(-x + c, y); s.lineTo(-x, y - c); s.lineTo(-x, -y + c); s.closePath(); return s; }
-{ const g = new THREE.ExtrudeGeometry(clipped(BOARD, BOARD, CLIP), { depth: THICK - 0.8, bevelEnabled: true, bevelThickness: 0.4, bevelSize: 0.4, bevelSegments: 2 });
-  g.translate(0, 0, -(THICK - 0.8) / 2);   // the bevel stays inside the 3 mm: the faces sit at +-THICK/2
-  // faces get the board texture in board units (ExtrudeGeometry UVs are shape coordinates); sides the edge texture
-  boardTex.wrapS = boardTex.wrapT = THREE.RepeatWrapping; boardTex.repeat.set(1 / BOARD, 1 / BOARD); boardTex.offset.set(0.5, 0.5);
-  edgeTex.wrapS = edgeTex.wrapT = THREE.RepeatWrapping; edgeTex.repeat.set(1 / 40, 1 / 3);
-  const face = new THREE.MeshStandardMaterial({ map: boardTex, roughness: 0.62, metalness: 0 });
-  const side = new THREE.MeshStandardMaterial({ map: edgeTex, roughness: 0.9 });
-  const m = new THREE.Mesh(g, [face, side]); m.castShadow = m.receiveShadow = true; board.add(m); }
-netTex.repeat.set(1 / SHEET, 1 / SHEET); netTex.offset.set(0.5, 0.5);   // ShapeGeometry UVs are shape coordinates
-const sheetM = new THREE.Mesh(new THREE.ShapeGeometry(clipped(SHEET, SHEET, CLIP * SHEET / BOARD)), new THREE.MeshStandardMaterial({ map: netTex, roughness: 0.85 }));
-sheetM.position.z = THICK / 2 + 0.35; sheetM.receiveShadow = true; board.add(sheetM);
-
-// variant A: tracing paper on the tack, turning about it (paperA); its corners curl a little off the net
-const paperG = new THREE.Group(); paperG.position.z = THICK / 2 + 0.7; board.add(paperG);
-const paperGeo = new THREE.PlaneGeometry(PAPER, PAPER, 32, 32);
-{ const p = paperGeo.attributes.position; for (let i = 0; i < p.count; i++) { const x = p.getX(i), y = p.getY(i), d = Math.max(Math.abs(x), Math.abs(y)), k = Math.max(0, d - 38) / 12;
-    p.setZ(i, 2.2 * k * k * (0.6 + 0.4 * hash(Math.sign(x), Math.sign(y), 1)) + 0.15 * Math.sin(x * 0.11 + y * 0.07)); }
-  paperGeo.computeVertexNormals(); }
-const paperMat = new THREE.MeshStandardMaterial({ map: paperTex, transparent: true, roughness: 0.92, side: THREE.DoubleSide, depthWrite: false });
-const paper = new THREE.Mesh(paperGeo, paperMat); paper.castShadow = true; paperG.add(paper);
-paper.customDepthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: paperTex, alphaTest: 0.5 });
-
-// variant B: the net on a card disc that turns, under a fixed acetate screen with the index
-const discG = new THREE.Group(); discG.position.z = THICK / 2 + 0.5; board.add(discG);
-const disc = new THREE.Mesh(new THREE.CylinderGeometry(NETR * 1.04, NETR * 1.04, 0.5, 96).rotateX(P / 2), new THREE.MeshStandardMaterial({ color: '#e9e4d6', roughness: 0.8 }));
-disc.receiveShadow = true; discG.add(disc);
-const discFace = new THREE.Mesh(new THREE.CircleGeometry(NETR * 1.04, 96), new THREE.MeshStandardMaterial({ map: discTex, roughness: 0.85 }));
-discFace.position.z = 0.26; discFace.receiveShadow = true; discG.add(discFace);
-{ // the cylinder's cap UVs are planar: fine for the net
-}
-const acetate = new THREE.Mesh(new THREE.BoxGeometry(PAPER, PAPER, 0.4), new THREE.MeshPhysicalMaterial({ color: '#ffffff', transparent: true, opacity: 0.12,
-  roughness: 0.05, clearcoat: 1, clearcoatRoughness: 0.03, metalness: 0, envMapIntensity: 1.6, depthWrite: false }));
-acetate.position.z = THICK / 2 + 1.4; board.add(acetate);
-const acetateInk = new THREE.Mesh(new THREE.PlaneGeometry(PAPER, PAPER), new THREE.MeshBasicMaterial({ map: acetateTex, transparent: true, depthWrite: false }));
-acetateInk.position.z = THICK / 2 + 1.62; board.add(acetateInk);
-
-// the thumbtack: a flat brass head on a short steel shank
-const tack = new THREE.Group(); tack.position.z = THICK / 2 + 1.0; board.add(tack);
-{ const brass = new THREE.MeshStandardMaterial({ color: '#c99a3a', metalness: 1, roughness: 0.28 });
-  const head = new THREE.Mesh(new THREE.CylinderGeometry(5.6, 6.0, 1.1, 48).rotateX(P / 2), brass); head.position.z = 0.8; head.castShadow = true;
-  const dome = new THREE.Mesh(new THREE.SphereGeometry(5.6, 32, 8, 0, 2 * P, 0, 0.35).rotateX(P / 2), brass); dome.position.z = -3.6;
-  tack.add(head, dome); }
-
-// the pencil: his hand. Yellow hexagonal, a brass ferrule and a pink eraser
-const pencilG = new THREE.Group(); scene.add(pencilG);
-{ const L = 110, yellow = new THREE.MeshStandardMaterial({ color: '#f2c12e', roughness: 0.45 });
-  const body = new THREE.Mesh(new THREE.CylinderGeometry(3.6, 3.6, L, 6), yellow); body.position.y = L / 2 + 14;
-  const wood = new THREE.Mesh(new THREE.CylinderGeometry(3.6, 0.7, 12, 6), new THREE.MeshStandardMaterial({ color: '#e2bf8e', roughness: 0.8 })); wood.position.y = 7.5;
-  const lead = new THREE.Mesh(new THREE.ConeGeometry(0.7, 2.2, 12).rotateX(P), new THREE.MeshStandardMaterial({ color: '#3a3a40', roughness: 0.4, metalness: 0.3 })); lead.position.y = 0.8;
-  const ferrule = new THREE.Mesh(new THREE.CylinderGeometry(3.8, 3.8, 7, 24), new THREE.MeshStandardMaterial({ color: '#b9b2a2', metalness: 1, roughness: 0.3 })); ferrule.position.y = L + 17.5;
-  const eraser = new THREE.Mesh(new THREE.CylinderGeometry(3.7, 3.7, 7, 24), new THREE.MeshStandardMaterial({ color: '#e88a8a', roughness: 0.7 })); eraser.position.y = L + 24.5;
-  [body, wood, lead, ferrule, eraser].forEach(m => { m.castShadow = true; pencilG.add(m); }); }
-
-// ---------------- posing ----------------
-const REST = { variant: 'A', lean: 0.2, roll: 0, ty: 0, tx: 0, yaw: 0, paperA: 0, discA: 0, sq: 0, pen: 0, penAt: [0.3, 0.2], penLift: 0, plot: 1 };
-let paperDrawn = null;
-function pose(p) {
-  const A = p.variant === 'A';
-  paperG.visible = A; discG.visible = !A; acetate.visible = acetateInk.visible = !A;
-  // stands on the bottom edge (y = 0), leaning back by `lean`; roll about the bottom corner it's resting on
-  root.position.set(p.tx, p.ty, 0); root.rotation.set(0, p.yaw, p.roll);
-  board.position.set(0, BOARD / 2 * Math.cos(p.lean), -BOARD / 2 * Math.sin(p.lean)); board.rotation.set(-p.lean, 0, 0);
-  board.scale.set(1 + p.sq * 0.08, 1 - p.sq * 0.1, 1);
-  paperG.rotation.z = p.paperA; discG.rotation.z = p.discA;
-  if (paperDrawn !== p.plot) { paperDrawn = p.plot; drawPaper(paperTex.userData.x, paperTex.userData.c.width, { plot: p.plot }); paperTex.needsUpdate = true; }
-  pencilG.visible = p.pen > 0.01;
-  if (pencilG.visible) {   // the pencil's tip on the paper at penAt (net coordinates, turning with the paper), leaning toward the viewer
-    board.updateMatrixWorld(true);
-    const [u, v] = p.penAt, a = A ? p.paperA : 0, cu = u * Math.cos(a) - v * Math.sin(a), cv = u * Math.sin(a) + v * Math.cos(a);
-    const tip = V3(cu * NETR, cv * NETR, THICK / 2 + 1.0 + p.penLift * 8).applyMatrix4(board.matrixWorld);
-    pencilG.position.copy(tip); pencilG.quaternion.copy(board.getWorldQuaternion(new THREE.Quaternion()))
-      .multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(1.0, 0, -0.5)));
-    pencilG.scale.setScalar(p.pen);
-  }
+// ---------------- player + idle life ----------------
+const play = { name: null, t: 0, exit: false };
+const st = document.getElementById('st'), sel = document.getElementById('anim');
+for (const n of Object.keys(ANIMS)) sel.add(new Option(`${n} (${(ANIMS[n].dur / 1000).toFixed(1)} s)`, n));
+function playAnim(n) { play.name = n; play.t = 0; play.exit = false; st.textContent = n; }
+document.getElementById('play').onclick = () => playAnim(sel.value);
+document.getElementById('stop').onclick = () => { const a = ANIMS[play.name]; if (!a) return; play.exit = true; if (a.exit && play.t < a.exit) play.t = a.exit; };
+let nextIdle = 6000;
+function stepPlayer(dt, now) {
+  const a = ANIMS[play.name];
+  if (!a) { if (document.getElementById('idle').checked && now > nextIdle) { playAnim(IDLES[Math.floor(Math.random() * IDLES.length)]); nextIdle = now + 6000 + Math.random() * 9000; } return stateAt(ANIMS.RestPose, 0); }
+  const t0 = play.t; play.t += dt;
+  if (a.loop && !play.exit && t0 < a.loop.at && play.t >= a.loop.at && Math.random() < a.loop.p) play.t = a.loop.to + (play.t - a.loop.at);
+  else for (const ev of a.events) if (t0 < ev.t && play.t >= ev.t) sound(ev.name);
+  const p = stateAt(a, Math.min(play.t, a.dur));
+  if (play.t >= a.dur) { play.name = null; st.textContent = ''; }
+  return p;
 }
 
 // ---------------- camera ----------------
-const cam = new THREE.PerspectiveCamera(26, 1, 1, 3000); cam.position.set(0, 72, 330);
-const controls = new OrbitControls(cam, renderer.domElement); controls.target.set(0, 56, 0); controls.update();
-function layout() { renderer.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); }
+const cam = new THREE.PerspectiveCamera(CAM.fov, 1, 1, 3000); cam.position.copy(CAM.pos);
+const controls = new OrbitControls(cam, renderer.domElement); controls.target.copy(CAM.target); controls.update();
+function layout() { renderer.setPixelRatio(devicePixelRatio); renderer.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); }
 addEventListener('resize', layout); layout();
-let current = { ...REST };
-document.querySelectorAll('input[name=v]').forEach(r => r.onchange = () => { current.variant = r.value; });
-renderer.setAnimationLoop(() => { pose(current); renderer.render(scene, cam); });
 
-// ---------------- model sheet ----------------
-async function modelSheet() {
-  const PW = 420, PH = 380, cols = 4, rows = 3, top = 96;
-  const out = Object.assign(document.createElement('canvas'), { width: PW * cols, height: top + PH * rows }), x = out.getContext('2d');
-  x.fillStyle = '#fff'; x.fillRect(0, 0, out.width, out.height);
-  x.fillStyle = '#222'; x.font = '700 44px system-ui'; x.fillText('MISTEREO', 24, 58);
-  x.font = '15px system-ui'; x.fillStyle = '#555';
-  x.fillText('model sheet v2 · a pocket field stereonet (10 cm), no face: a hardboard board with clipped corners, a Schmidt net glued on, a thumbtack, tracing paper on top · General Entropic, 2026-12-15', 260, 42);
-  x.fillText('She acts by moving: the paper turns about the tack, the board leans, rolls and hops, a pencil plots. Variant B: the net turns under a fixed acetate screen.', 260, 64);
-  const keep = renderer.getPixelRatio(); renderer.setPixelRatio(1); renderer.setSize(PW, PH);
-  const c2 = new THREE.PerspectiveCamera(26, PW / PH, 1, 3000);
-  const shot = (p, pos, target, fov = 26) => { pose({ ...REST, ...p }); c2.fov = fov; c2.position.copy(pos); c2.lookAt(target); c2.updateProjectionMatrix();
-    renderer.setClearColor('#ffffff', 1); renderer.render(scene, c2); return renderer.domElement; };
-  const T = V3(0, 56, 0);
-  const panels = [
-    ['A · front', {}, V3(0, 72, 330), T], ['A · three-quarter', {}, V3(200, 110, 250), T], ['A · side', {}, V3(330, 60, 0), T], ['A · from above', { lean: 1.45 }, V3(0, 340, 60), V3(0, 0, -40)],
-    ['B · front', { variant: 'B' }, V3(0, 72, 330), T], ['B · three-quarter', { variant: 'B', discA: 0.6 }, V3(200, 110, 250), T],
-    ['A · the paper, close', { paperA: 0.5 }, V3(25, 95, 120), V3(10, 70, 0), 30], ['B · the acetate, close', { variant: 'B', discA: 0.6 }, V3(25, 95, 120), V3(10, 70, 0), 30],
-    ['turning the paper', { paperA: 0.9, roll: -0.06 }, V3(0, 72, 330), T], ['plotting a plane', { pen: 1, penAt: [0.42, 0.28], plot: 0.55, lean: 0.32 }, V3(60, 90, 310), T],
-    ['leaning in, curious', { roll: 0.22, tx: 8, lean: 0.05 }, V3(0, 72, 330), T], ['a hop', { ty: 18, sq: -0.4, roll: -0.08 }, V3(0, 80, 330), V3(0, 62, 0)],
-  ];
-  panels.forEach(([label, p, pos, target, fov], i) => {
-    const cx = (i % cols) * PW, cy = top + Math.floor(i / cols) * PH;
-    x.drawImage(shot(p, pos, target, fov), cx, cy);
-    x.fillStyle = '#555'; x.font = '15px system-ui'; x.fillText(label, cx + 12, cy + PH - 12);
-  });
-  renderer.setPixelRatio(keep); layout(); pose(current);
-  const blob = await new Promise(r => out.toBlob(r, 'image/png'));
-  const ok = await save('stereonet-model-sheet-v2.png', blob, 'sheet');
-  document.getElementById('st').textContent = ok ? 'saved sheet/stereonet-model-sheet-v2.png' : 'save failed';
-  return ok;
+// ---------------- export for chippy.exe (1x and @2x), and review ----------------
+const STATES = {
+  IDLINGLEVEL1: ['IdleSideToSide', 'IdleEyeBrowRaise', 'IdleHeadScratch', 'Idle1_1', 'IdleSpin'],
+  IDLINGLEVEL2: ['IdleSideToSide', 'IdleFingerTap', 'IdleEyeBrowRaise', 'IdleHeadScratch', 'IdleSpin'],
+  IDLINGLEVEL3: ['IdleFingerTap', 'IdleSpin', 'IdleSnooze'],
+  HIDING: ['Hide'], SHOWING: ['Show'], LISTENING: ['Alert'], HEARING: ['Hearing_1'],
+  GESTURINGLEFT: ['GestureLeft'], GESTURINGRIGHT: ['GestureRight'], GESTURINGUP: ['GestureUp'], GESTURINGDOWN: ['GestureDown'] };
+let busy = false;
+async function exportChippy() {
+  busy = true; play.name = null;
+  const ecam = new THREE.PerspectiveCamera(CAM.fov, CAM.FW / CAM.FH, 1, 3000); ecam.position.copy(CAM.pos); ecam.lookAt(CAM.target);
+  const out = [];
+  for (const [d, base] of [[1, 'stereonet'], [2, 'stereonet@2x']]) {
+    // the manifest gets her name (and DENSITY 2 for the @2x set) after its BALLOON line
+    const saveNamed = (name, body) => save(name, typeof body === 'string'
+      ? body.replace(/^(BALLOON[^\n]*\n)/m, `$1NAME Mistereo\n${d === 2 ? 'DENSITY 2\n' : ''}`) : body);
+    const r = await exportAgent({ renderer, scene, camera: ecam, anims: ANIMS, renderAt: (a, t) => draw(stateAt(a, t)), states: STATES, sounds: SOUNDS, evsound: EVSOUND,
+      FW: CAM.FW * d, FH: CAM.FH * d, SS: 3, save: saveNamed, base, format: 'pak', progress: s => st.textContent = `${base}: ${s}` });
+    out.push({ base, ...r });
+  }
+  layout(); busy = false; st.textContent = 'exported'; return out;
 }
-document.getElementById('sheet').onclick = modelSheet;
-window.__sn = { modelSheet, pose, REST, scene, cam, set: p => { current = { ...current, ...p }; } };
-if (new URLSearchParams(location.search).get('sheet')) modelSheet();
+document.getElementById('export').onclick = exportChippy;
+window.contact = (names = Object.keys(ANIMS), nf = 7, w = 170, h = 170) => { busy = true;
+  return contactSheet({ renderer, scene, camera: cam, anims: ANIMS, names, renderAt: (a, t) => draw(stateAt(a, t)), nf, w, h, layout }).finally(() => busy = false); };
+window.__sn = { ANIMS, REST, playAnim, exportChippy, draw, stateAt, cam, controls };
+
+// ---------------- loop ----------------
+let last = performance.now();
+renderer.setAnimationLoop(now => {
+  const dt = Math.min(100, now - last); last = now;
+  if (busy) return;
+  draw(stepPlayer(dt, now)); renderer.render(scene, cam);
+});
 </script></body></html>
