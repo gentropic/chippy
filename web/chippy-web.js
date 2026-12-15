@@ -44,7 +44,7 @@ const CSS = `
 export class Chippy {
   static async create(opts = {}) { const c = new Chippy(opts); await c.load(opts.character || 'variogram'); return c; }
 
-  constructor({ scale = 1.5, right = 24, bottom = 24, mute = false } = {}) {
+  constructor({ scale = 1.5, right = 24, bottom = 24, mute = true } = {}) {   // silent until the person turns sound on (menu)
     this.scale = scale; this.mute = mute; this.win = window; this.doc = document;
     if (!document.getElementById('chippy-css')) { const s = document.createElement('style'); s.id = 'chippy-css'; s.textContent = CSS; document.head.appendChild(s); }
     this.el = Object.assign(document.createElement('div'), { className: 'chippy' });
