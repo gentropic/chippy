@@ -92,7 +92,9 @@ static Pose pose;
 /* ---------------------------------------------------------------- look parameters (tunable with --set) */
 static struct { const char *name; float v; } LOOK[] = {
     {"exposure", 1.0f}, {"key", 2.0f}, {"rim", 0.35f}, {"env", 1.0f}, {"spec", 1.0f}, {"shadow", 0.85f}, {"desk", 0.55f},
-    {"contrast", 1.0f}, {"sat", 1.05f}, {"acetate", 1.0f}, {"haze", 0.03f}, {"inkspec", 0.5f}, {"strip", 1.0f}, {NULL, 0}};
+    {"contrast", 1.0f}, {"sat", 1.05f}, {"acetate", 1.0f}, {"haze", 0.03f}, {"inkspec", 0.5f}, {"strip", 1.0f},
+    /* facing you in tool mode, the acetate mirrors the bright studio straight back: these ease in as she turns */
+    {"t_acetate", 0.3f}, {"t_haze", 0.006f}, {"t_facespec", 0.45f}, {NULL, 0}};
 static float look(const char *n) { int i; for (i = 0; LOOK[i].name; i++) if (!strcmp(LOOK[i].name, n)) return LOOK[i].v; return 0; }
 static void look_set(const char *kv) { char k[64]; float v; int i; if (sscanf(kv, "%63[^=]=%f", k, &v) != 2) return; for (i = 0; LOOK[i].name; i++) if (!strcmp(LOOK[i].name, k)) LOOK[i].v = v; }
 
@@ -154,8 +156,8 @@ static const char *HLSL =
 "  float3 N = normalize(i.n), V = normalize(camPos.xyz - i.w); if (dot(N, V) < 0) N = -N;\n"
 "  int m = (int)mat.x; float3 base = color.rgb, F0 = 0.04; float rough = mat.y, metal = 0;\n"
 "  if (m == 0) {   /* hardboard face: deep brown, a fibre mottle, fine dark flecks, a soft sheen */\n"
-"    float n = fbm(i.o * 0.35); base = lerp(float3(0.016, 0.0075, 0.0035), float3(0.042, 0.021, 0.0095), smoothstep(0.35, 0.68, n));\n"
-"    base *= lerp(1.0, 0.55, smoothstep(0.62, 0.75, vnoise(i.o * 9.0))); rough = lerp(0.3, 0.46, n); F0 = 0.036;\n"
+"    float n = fbm(i.o * 0.35); base = lerp(float3(0.027, 0.0135, 0.0062), float3(0.045, 0.0235, 0.0108), smoothstep(0.2, 0.8, n));\n"
+"    base *= lerp(1.0, 0.8, smoothstep(0.64, 0.76, vnoise(i.o * 9.0))); rough = lerp(0.32, 0.44, n); F0 = 0.036;\n"
 "  } else if (m == 2) {   /* the cut edge: compressed fibres, lighter, matte */\n"
 "    base = lerp(float3(0.045, 0.024, 0.011), float3(0.1, 0.058, 0.028), fbm(i.o * 2.2));\n"
 "  } else if (m == 3) {   /* the printed net on card: the image times a paper fibre */\n"
@@ -163,7 +165,7 @@ static const char *HLSL =
 "  } else if (m == 5) {   /* brass */\n"
 "    metal = 1; F0 = base; rough = lerp(0.16, 0.34, fbm(i.o * 1.2));\n"
 "  }\n"
-"  return float4(tone(shade(i.w, N, V, base, F0, rough, metal, k2.x)), 1); }\n"
+"  return float4(tone(shade(i.w, N, V, base, F0, rough, metal, k2.x * (m == 0 ? mat.z : 1))), 1); }\n"
 /* the strip light (Blender's, where the acetate mirrors it into the camera): a rectangle in space; a reflected ray that
    hits it sees its radiance, the edges softened by the roughness over the distance */
 "float3 stripHit(float3 w, float3 R, float rough) {\n"
@@ -684,6 +686,7 @@ static void init_d3d(void) {
 static V3 CAM_EYE = {190, 150, 290}, CAM_AT = {0, 66, 0};
 static const V3 CAM_EYE_B = {190, 150, 290};   /* the strip light is placed for angle B, whatever --eye says */   /* angle B (sn.js CAM); --eye / --at override, for checking */
 static float VIEW = 235.f;
+static float animT = 1;   // the turn into tool mode: 1 = facing you (see tool_view)
 static void draw_piece(const Piece *p, const M4 *w) {
     ObjCB o = {0};
     M4 n = inv_t3(*w);
@@ -691,13 +694,17 @@ static void draw_piece(const Piece *p, const M4 *w) {
     (void)HEX;
     m4f(w, o.world); m4f(&n, o.nrm);
     o.mat[0] = (float)p->mat;
+    {   /* tool mode's damping, eased with her turn */
+        float e = toolMode ? animT * animT * (3 - 2 * animT) : 0;
+        if (p->mat == M_FACE) o.mat[2] = 1 + (look("t_facespec") - 1) * e;
+        if (p->mat == M_ACETATE) { o.mat[2] = look("acetate") * (1 + (look("t_acetate") - 1) * e); o.mat[3] = look("haze") + (look("t_haze") - look("haze")) * e; }
+    }
     switch (p->mat) {
     case M_BACK: o.color[0] = 0.09f; o.color[1] = 0.05f; o.color[2] = 0.024f; o.mat[1] = 0.85f; break;
     case M_EDGE: o.mat[1] = 0.9f; break;
     case M_NET: o.mat[1] = 0.72f; break;
     case M_CARD: o.color[0] = 0.82f; o.color[1] = 0.8f; o.color[2] = 0.74f; o.mat[1] = 0.8f; break;
     case M_BRASS: o.color[0] = 0.78f; o.color[1] = 0.53f; o.color[2] = 0.2f; break;
-    case M_ACETATE: o.mat[2] = look("acetate"); o.mat[3] = look("haze"); break;
     case M_INK: o.mat[2] = look("inkspec"); break;
     }
     upload(cbObj, &o, sizeof o);
@@ -815,13 +822,34 @@ static int hoverX = -1, hoverY = -1, pickX = -1, pickY = -1;
 static wchar_t outPath[MAX_PATH];
 static void frame_into(BYTE *buf);
 static void save_bmp(const wchar_t *path, const BYTE *pre);
-static float uiScale = 2;   /* her scale in the player (1-4): the tool's sizes follow it */
+static float uiScale = 1;   /* her scale in the player (1-4): the tool's sizes follow it (2.4x, 3.2x, 4x her 180 px sprite) */
 static int SIZES[3] = {468, 576, 720};
-static void set_sizes(void) { static const float K[3] = {1.3f, 1.6f, 2.0f}; int i; for (i = 0; i < 3; i++) SIZES[i] = (int)(180 * uiScale * K[i] + 0.5f) & ~1; }
-static void tool_layout(void) {   /* she faces you, upright, and fills the window */
+static void set_sizes(void) { static const float K[3] = {2.4f, 3.2f, 4.0f}; int i; for (i = 0; i < 3; i++) SIZES[i] = (int)(180 * uiScale * K[i] + 0.5f) & ~1; }
+/* the turn into tool mode: k = 0 is her sprite (angle B, at her sprite's size, in the window's bottom-right corner, where
+   the sprite was), k = 1 is the tool (she faces you, upright, and fills the window); eased, about half a second */
+static int animDir, closing; static DWORD animLast;
+static void tool_view(float k) {
+    float S = 180 * uiScale, e = k * k * (3 - 2 * k);
+    V3 eyeB = v3(190, 150, 290), atB = v3(0, 66, 0), z = norm(sub(eyeB, atB)), x = norm(cross(v3(0, 1, 0), z)), y = cross(z, x);
+    float viewS = 235 * FH / S, upp = viewS / FH, dx = (FW - S) / 2, dy = (FH - S) / 2;
+    V3 shift = add(mulf(x, -dx * upp), mulf(y, dy * upp)), eye0 = add(eyeB, shift), at0 = add(atB, shift), eye1 = v3(0, 61, 345), at1 = v3(0, 59, 0);
+    CAM_EYE = add(eye0, mulf(sub(eye1, eye0), e)); CAM_AT = add(at0, mulf(sub(at1, at0), e));
+    VIEW = expf(logf(viewS) + (logf(128) - logf(viewS)) * e);   /* zoom evenly */
+    pose.lean = REST.lean + (0.03f - REST.lean) * e;
+}
+static void tool_layout(void) {
+    float net = pose.net;
     set_sizes(); FW = FH = SIZES[sizeIx];
-    CAM_EYE = v3(0, 61, 345); CAM_AT = v3(0, 59, 0); VIEW = 128;
-    pose = REST; pose.lean = 0.03f;
+    pose = REST; pose.net = net;
+    tool_view(animT);
+}
+static void anim_step(void) {   /* advance the turn; it asks for frames until it's done */
+    DWORD now = GetTickCount(); float dt = animLast ? (now - animLast) / 450.f : 0;
+    animLast = now;
+    if (!animDir) return;
+    animT = clampf(animT + animDir * (dt > 0.1f ? 0.1f : dt), 0, 1);
+    if ((animDir > 0 && animT >= 1) || (animDir < 0 && animT <= 0)) animDir = 0;
+    tool_view(animT); framesOwed = 2;
 }
 /* the cursor -> where it meets the acetate, in board-local units (x right, y up); 0 if it misses the board's plane */
 static int pick(int mx, int my, float *bx, float *by) {
@@ -914,10 +942,12 @@ static void trace_update(float u, float v) {
     draw_ink(); framesOwed = 2;
 }
 static void turn_net(float deg) { pose.net += deg * D2R; framesOwed = 2; }
-static int tool_hit(int x, int y) { float u, v; int z = zone(x, y, &u, &v); return z == Z_NET || z == Z_RIM || dragTurn || pressed; }
+static int tool_hit(int x, int y) { float u, v; int z; if (animDir || animT < 1) return 0; z = zone(x, y, &u, &v); return z == Z_NET || z == Z_RIM || dragTurn || pressed; }
 static int mkFlags;   /* the mouse message's MK_ flags, when the window passes them (posted test clicks carry them; real input sets both) */
 static void tool_down(HWND h, int x, int y) {
-    float u, v; int z = zone(x, y, &u, &v);
+    float u, v; int z;
+    if (animDir || animT < 1) return;
+    z = zone(x, y, &u, &v);
     if (GetEnvironmentVariableA("SNLIVE_LOG", NULL, 0)) { FILE *f = fopen("snlive.log", "a"); if (f) { fprintf(f, "down %d,%d zone %d net %.3f,%.3f\n", x, y, z, u, v); fclose(f); } }
     if (z == Z_RIM) { dragTurn = 1; turnFrom = atan2f(v, u); netFrom = pose.net; SetCapture(h); }
     else if (z == Z_NET) {
@@ -1052,7 +1082,7 @@ static void readout(BYTE *px, const wchar_t *txt) {
 }
 static void frame_into(BYTE *buf) {
     render(buf);
-    if (toolMode) {
+    if (toolMode && animT >= 1 && !animDir) {
         wchar_t txt[260], at[120] = L"";
         float turn = fmodf(-pose.net / D2R + 720, 360);
         if (tracing && liveItem.kind == K_ARC) _snwprintf(at, 119, L"tracing %.0f\u00b0 along the net's great circle", angle_between(liveItem.a[0], liveItem.a[1], liveItem.a[2], liveItem.a[3]));
@@ -1079,7 +1109,7 @@ const char *sn_begin(HWND h, int argc, wchar_t **argv) {   /* NULL, or what's wr
         else if (!wcscmp(argv[i], L"--scale") && i + 1 < argc) { float k = (float)_wtof(argv[++i]); uiScale = k < 0.5f ? 0.5f : k > 4 ? 4 : k; }
         else if (data_arg(argv, i, argc)) i++;
     }
-    toolMode = 1; tool_layout();
+    toolMode = 1; animT = 0; animDir = 1; animLast = 0; closing = 0; pose.net = 0; tool_layout();
     snJump = &jb;
     if (setjmp(jb)) { snJump = NULL; d3dUp = 0; dev = NULL; ctx = NULL; rtW = rtH = 0; toolMode = 0; return snErr; }
     if (!d3dUp) { init_d3d(); d3dUp = 1; }
@@ -1092,6 +1122,7 @@ const char *sn_frame(BYTE *buf, int cx, int cy, int *drawn) {
     jmp_buf jb;
     (void)cx; (void)cy;
     *drawn = 0;
+    anim_step();
     if (framesOwed <= 0) return NULL;
     framesOwed--; *drawn = 1;
     snJump = &jb;
@@ -1105,8 +1136,14 @@ int sn_hot(void) { return dragTurn ? 2 : hoverU < 5 ? 1 : 0; }   /* 1: over the 
 void sn_down(HWND h, int x, int y) { tool_down(h, x, y); }
 void sn_move(int x, int y) { tool_move(x, y); }
 void sn_up(void) { tool_up(); }
-int sn_menu(HWND h) { int r = tool_menu(h); return r; }
-int sn_key(WPARAM wp) { return tool_key(wp); }
+static int closing_turn(int r) {   /* submitted or closed: turn back into her sprite first; sn_poll reports it after */
+    if (r == TOOL_GOING) return r;
+    closing = r; animDir = -1; animLast = 0; framesOwed = 2;
+    return TOOL_GOING;
+}
+int sn_menu(HWND h) { return closing ? TOOL_GOING : closing_turn(tool_menu(h)); }
+int sn_key(WPARAM wp) { return closing ? TOOL_GOING : closing_turn(tool_key(wp)); }
+int sn_poll(void) { if (closing && animT <= 0 && !animDir) { int r = closing; closing = 0; return r; } return 0; }   /* the turn back done: how it ended */
 void sn_wheel(int delta, int shift) { sn_wheel_(delta, shift); }
 void sn_end(void) { toolMode = 0; dragTurn = 0; pressed = tracing = 0; liveOn = 0; }
 #else

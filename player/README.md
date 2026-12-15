@@ -186,7 +186,7 @@ It works like the real thing: you turn the net under the acetate and trace along
   rotation. **Shift+drag**: along its small circle instead.
 - **Ctrl-click**: the net's whole great circle through that point. **Ctrl+Shift-click**: its whole small circle.
 - The readout shows the net's turn, and under the cursor the trend/plunge and the great circle you're on (dip direction/
-  dip). Ctrl+Z undoes; the menu clears the acetate and sets the size. The size follows hers: 1.3x, 1.6x or 2x her sprite at
+  dip). Ctrl+Z undoes; the menu clears the acetate and sets the size. The size follows hers: 2.4x, 3.2x or 4x her sprite at
   Chippy's current scale. **Enter** submits, **Esc** closes.
 - Curves that cross the primitive wrap to the other side, as on paper (Schmidt net: equal-area, lower hemisphere).
 

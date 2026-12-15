@@ -162,6 +162,7 @@ int sn_menu(HWND h);
 int sn_key(WPARAM wp);
 void sn_end(void);
 void sn_wheel(int delta, int shift);
+int sn_poll(void);
 /* a live mode takes over the window (Mr Variogram's fit, Mistereo's stereonet); both answer through the same path */
 typedef struct {
     const char *(*begin)(HWND, int, wchar_t **); void (*size)(int *, int *); const char *(*frame)(BYTE *, int, int, int *);
@@ -169,9 +170,10 @@ typedef struct {
     int (*menu)(HWND); int (*key)(WPARAM); void (*end)(void);
     const char *event, *result;   /* the event it raises, the reply's key for what was submitted */
     void (*wheel)(int, int);      /* the mouse wheel, or NULL */
+    int (*poll)(void);            /* how it ended, once an animation it finished first is done (1 submitted, 2 closed), or NULL */
 } LiveOps;
-static const LiveOps LIVE_FIT = {vg_begin, vg_size, vg_frame, vg_hit, vg_hot, vg_down, vg_move, vg_up, vg_menu, vg_key, vg_end, "fit", "fit", NULL};
-static const LiveOps LIVE_SN = {sn_begin, sn_size, sn_frame, sn_hit, sn_hot, sn_down, sn_move, sn_up, sn_menu, sn_key, sn_end, "stereonet", "plot", sn_wheel};
+static const LiveOps LIVE_FIT = {vg_begin, vg_size, vg_frame, vg_hit, vg_hot, vg_down, vg_move, vg_up, vg_menu, vg_key, vg_end, "fit", "fit", NULL, NULL};
+static const LiveOps LIVE_SN = {sn_begin, sn_size, sn_frame, sn_hit, sn_hot, sn_down, sn_move, sn_up, sn_menu, sn_key, sn_end, "stereonet", "plot", sn_wheel, sn_poll};
 static const LiveOps *live = &LIVE_FIT;
 
 static void die(const char *msg) { MessageBoxA(NULL, msg, "chippy", MB_ICONERROR); ExitProcess(1); }
@@ -2777,9 +2779,8 @@ static void fit_present(void) {
     GetCursorPos(&cur); GetWindowRect(hwnd, &r);
     int drawn;
     if ((fitError = live->frame(fitBits, cur.x - r.left, cur.y - r.top, &drawn)) != NULL) { fit_end(0); return; }   /* the GPU went away: give up this fit */
-    if (!drawn) return;   /* nothing changed: the window keeps its last frame */
-    sz.cx = fitW; sz.cy = fitH;
-    UpdateLayeredWindow(hwnd, NULL, NULL, &sz, fitDC, &src, 0, &bf, ULW_ALPHA);
+    if (drawn) { sz.cx = fitW; sz.cy = fitH; UpdateLayeredWindow(hwnd, NULL, NULL, &sz, fitDC, &src, 0, &bf, ULW_ALPHA); }
+    if (live->poll) { int d = live->poll(); if (d) fit_end(d == 1); }   /* it finished turning back: now it ends */
 }
 
 static void fit_end(int submittedOk) {   /* back to the character, then the reply */
