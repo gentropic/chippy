@@ -142,6 +142,21 @@ waits and `%ERRORLEVEL%` is the index); `chippy.exe --choose` works too where th
 One question at a time: a new `choose` dismisses the pending one (its asker gets index 0); if an
 asker disconnects, its balloon closes.
 
+## Built in: `--send` and `--mcp`
+
+`chippyc.exe` needs nothing else to be driven, by scripts or by Claude:
+
+- **`chippyc.exe --send JSON`**: runs pipe commands (one object, or a list run in order, stopping at the first
+  error), starting Chippy if none is running. One line per command: `ok {result}` / `error message`; exit 0, 1
+  on an error, 2 on bad JSON. Two local extras: `{"cmd":"wait","seconds":N}` and `{"cmd":"launch"}`.
+  `chippyc.exe --send '[{"cmd":"animate","name":"Congratulate"},{"cmd":"say","text":"Done!"}]'`
+- **`chippyc.exe --mcp`**: the same as an MCP server over stdin/stdout (JSON-RPC 2.0, one tool, `chippy`,
+  whose `commands` argument is that list). No Python or Node needed:
+  `claude mcp add chippy -- C:\path\to\chippyc.exe --mcp`
+- **A skill** (`../skill/chippy/SKILL.md`) teaches Claude to do the same through `--send`, with no MCP server at
+  all: copy the `chippy` folder into `~/.claude/skills/`. It only loads when it's relevant, where an MCP
+  tool's description sits in every session's context.
+
 ## chippy-ctl and the line language
 
 `chippy-ctl.py` (Python, stdlib) and `chippy-ctl.mjs` (Node 18+, no deps) behave the same:
@@ -189,7 +204,7 @@ with Node but no Python; Python for our own scripts. Same behaviour, same tests.
 `chippy-mcp.py` / `chippy-mcp.mjs`: MCP over stdio (newline-delimited JSON-RPC 2.0, written by hand —
 no SDK, no dependencies) with **one tool, `chippy(script)`**, which runs the line language above (no
 code execution: only the fixed command set). `choose` / `ask` block that tool call until the person
-answers or the timeout. Not registered anywhere; to try it in Claude Code:
+answers or the timeout. Needs Python or Node; `chippyc.exe --mcp` (above) is the same without either. To try these in Claude Code:
 
 ```
 claude mcp add chippy -- node C:\path\to\chippy\player\chippy-mcp.mjs

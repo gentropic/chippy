@@ -39,9 +39,14 @@ same folder (each makes its own subfolder), and run `chippy.exe`. Right-click hi
 
 ```bat
 player\out\chippyc.exe --choose "Ship it?" "Yes" "Not yet"
+player\out\chippyc.exe --send "{\"cmd\":\"tip\",\"text\":\"Build finished.\"}"
 python player\chippy-ctl.py say "Build finished."
 python player\chippy-ctl.py animate GetTechy
 ```
+
+**With Claude:** either copy `skill/chippy` into `~/.claude/skills/` (Claude then drives him through
+`chippyc.exe --send`, and the skill only loads when it's relevant), or register the built-in MCP server:
+`claude mcp add chippy -- C:\path\to\chippyc.exe --mcp`. Neither needs Python or Node.
 
 Each running Chippy listens on `\\.\pipe\chippy-<pid>` for one-line JSON commands (`say`, `ask`, `choose`,
 `tip`, `animate`, `character`, `status`, ...) and streams events (clicks, choices, searches). `chippy-ctl`

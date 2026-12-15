@@ -2990,11 +2990,168 @@ static int run_remote(HANDLE h, int wantQuit, int userIdle, const WCHAR *startW,
     return code;
 }
 
+/* ---------------------------------------------------------------- --send and --mcp: pipe commands as JSON */
+/* Both take the pipe's own command objects ({"cmd":"say","text":"..."}; see the README's table), run them in
+   order against the running Chippy (started if none), and stop at the first error. Two extra local commands:
+   {"cmd":"wait","seconds":N} and {"cmd":"launch"}. One result line per command: "ok {result}" / "error msg". */
+static HANDLE xPipe;
+static int xId;
+static const char *xManifest = "";
+
+static void line_of(Buf *b, const char *a, const char *z) {   /* raw JSON text on one line (pipe framing) */
+    for (; a < z; a++) b_put(b, (*a == '\r' || *a == '\n') ? " " : a, 1);
+}
+
+static int exec_one(JV *c, Buf *out) {
+    JV *cmd = jget(c, "cmd");
+    Buf req = {0};
+    char *r = NULL;
+    int tries, ok = 0;
+    if (!c || c->t != J_OBJ || !cmd || cmd->t != J_STR) { b_puts(out, "error each command is an object with \"cmd\"\n"); return 0; }
+    if (!strcmp(cmd->str, "wait")) { Sleep((DWORD)(jnum(jget(c, "seconds"), 1) * 1000)); b_puts(out, "ok {}\n"); return 1; }
+    for (tries = 0; tries < 2 && !r; tries++) {
+        if (!xPipe) xPipe = pipe_connect_any();
+        if (!xPipe) xPipe = spawn_player(xManifest);
+        if (!xPipe) { b_puts(out, "error Chippy isn't running and couldn't be started\n"); return 0; }
+        if (!strcmp(cmd->str, "launch")) { b_puts(out, "ok {}\n"); return 1; }
+        free(req.s); req.s = NULL; req.n = req.cap = 0;
+        b_printf(&req, "{\"id\":%d", ++xId);
+        if (c->n) { b_puts(&req, ","); line_of(&req, c->raw0 + 1, c->raw1); } else b_puts(&req, "}");
+        b_puts(&req, "\n");
+        r = pipe_call(xPipe, req.s, xId);
+        if (!r) { CloseHandle(xPipe); xPipe = NULL; }      /* that Chippy went away: find (or start) another, once */
+    }
+    free(req.s);
+    if (!r) { b_puts(out, "error lost the connection to Chippy\n"); return 0; }
+    {
+        JV v, *res, *e;
+        if (jp_val(r, &v, 0)) {
+            ok = jnum(jget(&v, "ok"), 0) != 0;
+            if (ok && (res = jget(&v, "result")) != NULL) { b_puts(out, "ok "); line_of(out, res->raw0, res->raw1); b_puts(out, "\n"); }
+            else if (ok) b_puts(out, "ok {}\n");
+            else { e = jget(&v, "error"); b_puts(out, "error "); b_puts(out, e && e->t == J_STR ? e->str : "failed"); b_puts(out, "\n"); }
+        } else { b_puts(out, "error bad reply\n"); }
+        jv_free(&v);
+    }
+    free(r);
+    return ok;
+}
+
+static int exec_cmds(JV *v, Buf *out) {   /* an object, or an array of them; 1 if all succeeded */
+    int i;
+    if (v && v->t == J_OBJ) return exec_one(v, out);
+    if (!v || v->t != J_ARR || !v->n) { b_puts(out, "error expected a command object or a non-empty list of them\n"); return 0; }
+    for (i = 0; i < v->n; i++) if (!exec_one(&v->items[i], out)) return 0;
+    return 1;
+}
+
+static void std_write(const char *s, int n) {
+    DWORD w;
+    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), s, (DWORD)n, &w, NULL);
+}
+
+static int send_main(const WCHAR *json) {   /* chippyc.exe --send '{"cmd":"tip","text":"hi"}' */
+    int n = WideCharToMultiByte(CP_UTF8, 0, json, -1, NULL, 0, NULL, NULL), ok;
+    char *u = (char *)malloc(n);
+    JV v;
+    Buf out = {0};
+    WideCharToMultiByte(CP_UTF8, 0, json, -1, u, n, NULL, NULL);
+    if (!jp_val(u, &v, 0)) { out_text("error --send needs JSON: an object or a list of them\n"); free(u); return 2; }
+    ok = exec_cmds(&v, &out);
+    if (out.s) out_text(out.s);
+    jv_free(&v); free(out.s); free(u);
+    return ok ? 0 : 1;
+}
+
+static const char *MCP_TOOL =
+    "{\"name\":\"chippy\",\"description\":\"Drive Chippy, the desk assistant on the user's Windows desktop (a character in a speech "
+    "balloon: Chip the rock hammer, Mr Variogram, ...). `commands`: a list of command objects, run in order, stopping at the first error. "
+    "Returns one line per command: ok {result} / error message.\\n"
+    "{cmd:status} -> character, characters, animations, balloon, position, idle, muted\\n"
+    "{cmd:say, text, animation?, wait?:true} speech balloon, waits until read (wait:false returns at once); "
+    "{cmd:say, text, mode:huge, mono?, append?} or {cmd:stream, text} for long output in the big scrollable balloon\\n"
+    "{cmd:tip, text, title?, tip_id?} light-bulb tip, waits for OK\\n"
+    "{cmd:choose, question, options:[...], input?:false, timeout?:0, cancel?:true} waits for the person's pick: "
+    "{index (1-based; 0 = dismissed/Cancel/timeout), text, input?}\\n"
+    "{cmd:ask, prompt?} search balloon, waits for the typed {text} (null if dismissed)\\n"
+    "{cmd:animate, name} e.g. GetAttention, Wave, Congratulate, Searching, Thinking, Explain, GetTechy (see status); {cmd:stop}\\n"
+    "{cmd:character, name?} switch character (omit name to list); {cmd:idle, mode:off|normal|lively}; "
+    "{cmd:corner, where:bottom-right|bottom-left|top-right|top-left}; {cmd:move, x, y}; {cmd:hide}; {cmd:show}; {cmd:close} (all balloons)\\n"
+    "{cmd:balloon, mode?:classic|huge, cols?, rows?, mono?, lines?} balloon settings\\n"
+    "{cmd:wait, seconds} pause; {cmd:launch} start Chippy if none is running (any command does that anyway). "
+    "In texts, \\\\n is a line break.\","
+    "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"commands\":{\"type\":\"array\",\"items\":{\"type\":\"object\","
+    "\"properties\":{\"cmd\":{\"type\":\"string\"}},\"required\":[\"cmd\"]},\"description\":\"command objects, run in order\"}},"
+    "\"required\":[\"commands\"]}}";
+
+static void mcp_reply(JV *id, const char *body, int isError) {   /* body: a JSON value for "result", or an error message */
+    Buf b = {0};
+    b_puts(&b, "{\"jsonrpc\":\"2.0\",\"id\":");
+    if (id) line_of(&b, id->raw0, id->raw1); else b_puts(&b, "null");
+    if (isError < 0) { b_puts(&b, ",\"error\":{\"code\":-32601,\"message\":"); b_jstr8(&b, body); b_puts(&b, "}}\n"); }
+    else { b_puts(&b, ",\"result\":"); b_puts(&b, body); b_puts(&b, "}\n"); }
+    std_write(b.s, b.n);
+    free(b.s);
+}
+
+static void mcp_line(const char *line) {
+    JV m, *method, *id, *params;
+    if (!jp_val(line, &m, 0)) return;
+    method = jget(&m, "method"); id = jget(&m, "id"); params = jget(&m, "params");
+    if (!method || method->t != J_STR) { jv_free(&m); return; }
+    if (!strcmp(method->str, "initialize")) {
+        JV *pv = jget(params, "protocolVersion");
+        Buf b = {0};
+        b_puts(&b, "{\"protocolVersion\":"); b_jstr8(&b, pv && pv->t == J_STR ? pv->str : "2025-06-18");
+        b_puts(&b, ",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"chippy\",\"version\":\"0.2\"}}");
+        mcp_reply(id, b.s, 0); free(b.s);
+    } else if (!strcmp(method->str, "ping")) mcp_reply(id, "{}", 0);
+    else if (!strcmp(method->str, "tools/list")) {
+        Buf b = {0};
+        b_puts(&b, "{\"tools\":["); b_puts(&b, MCP_TOOL); b_puts(&b, "]}");
+        mcp_reply(id, b.s, 0); free(b.s);
+    } else if (!strcmp(method->str, "tools/call")) {
+        JV *name = jget(params, "name"), *args = jget(params, "arguments");
+        Buf out = {0}, b = {0};
+        int ok;
+        if (!name || name->t != J_STR || strcmp(name->str, "chippy")) { mcp_reply(id, "unknown tool", -1); jv_free(&m); return; }
+        ok = exec_cmds(jget(args, "commands"), &out);
+        if (out.n && out.s[out.n - 1] == '\n') out.s[--out.n] = 0;
+        b_puts(&b, "{\"content\":[{\"type\":\"text\",\"text\":"); b_jstr8(&b, out.s ? out.s : "");
+        b_printf(&b, "}],\"isError\":%s}", ok ? "false" : "true");
+        mcp_reply(id, b.s, 0); free(b.s); free(out.s);
+    } else if (strncmp(method->str, "notifications/", 14) && id) mcp_reply(id, "method not found", -1);
+    jv_free(&m);
+}
+
+static int mcp_main(void) {   /* chippyc.exe --mcp: MCP over stdio (newline-delimited JSON-RPC 2.0), one tool */
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    Buf acc = {0};
+    char buf[8192];
+    DWORD n;
+    for (;;) {
+        char *nl;
+        while (acc.s && (nl = strchr(acc.s, '\n')) != NULL) {
+            *nl = 0;
+            if (nl > acc.s && nl[-1] == '\r') nl[-1] = 0;
+            if (acc.s[0]) mcp_line(acc.s);
+            memmove(acc.s, nl + 1, strlen(nl + 1) + 1);
+            acc.n = (int)strlen(acc.s);
+        }
+        if (!ReadFile(in, buf, sizeof buf, &n, NULL) || !n) break;
+        b_put(&acc, buf, (int)n);
+    }
+    free(acc.s);
+    if (xPipe) CloseHandle(xPipe);
+    return 0;
+}
+
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show) {
     char manifest[MAX_PATH] = "", exedir[MAX_PATH], start[MAXNAME] = "", *p;
     WCHAR startW[MAXNAME] = L"", *sayArg = NULL, appdata[MAX_PATH], *chooseQ = NULL, *opts[MAXROWS];
     int i, argc = 0, userScale = 0, userIdle = -1, wantAsk = 0, wantQuit = 0, forceNew = 0;
-    int nopts = 0, chInput = 0, chNoCancel = 0, chTimeout = 0, console = 0;
+    int nopts = 0, chInput = 0, chNoCancel = 0, chTimeout = 0, console = 0, wantMcp = 0;
+    WCHAR *sendArg = NULL;
     WCHAR **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     WNDCLASSW wc;
     RECT work;
@@ -3026,16 +3183,21 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show) {
         else if (!wcscmp(a, L"--no-cancel")) chNoCancel = 1;
         else if (!wcscmp(a, L"--timeout") && i + 1 < argc) chTimeout = _wtoi(argv[++i]);
         else if (!wcscmp(a, L"--quit")) wantQuit = 1;
+        else if (!wcscmp(a, L"--mcp")) wantMcp = 1;
+        else if (!wcscmp(a, L"--send") && i + 1 < argc) sendArg = argv[++i];
         else if (!wcscmp(a, L"--new")) forceNew = 1;
         else if (!wcscmp(a, L"--search-dir") && i + 1 < argc) GetFullPathNameW(argv[++i], MAX_PATH, searchDir, NULL);
         else if (!wcscmp(a, L"--log") && i + 1 < argc) logfile = _wfopen(argv[++i], L"w");
         else if (!wcscmp(a, L"--help") || !wcscmp(a, L"/?")) {
             const char *help =
                 "chippy.exe [--char path\\to\\name.txt] [--scale 1-4] [--mute] [--idle off|normal|lively]\n"
-                "           [--say \"text\"] [--ask] [--search-dir DIR] [--quit] [--new] [Animation]\n"
+                "           [--say \"text\"] [--ask] [--search-dir DIR] [--quit] [--new] [Animation] [--send JSON] [--mcp]\n"
                 "           [--choose \"Question\" \"Option 1\" \"Option 2\" ... [--input] [--no-cancel] [--timeout N]]\n\n"
                 "A running Chippy is driven through its control pipe (\\\\.\\pipe\\chippy-<pid>).\n"
-                "--choose waits for the pick, prints \"index<TAB>text\" and exits with the index (0 = none).\n\n"
+                "--choose waits for the pick, prints \"index<TAB>text\" and exits with the index (0 = none).\n"
+                "--send JSON runs pipe commands (an object or a list; e.g. {\"cmd\":\"tip\",\"text\":\"hi\"}), one\n"
+                "  \"ok {result}\" / \"error msg\" line each; exit 1 on an error. --mcp serves the same as an MCP tool\n"
+                "  over stdin/stdout:  claude mcp add chippy -- C:\\path\\to\\chippyc.exe --mcp\n\n"
                 "Drag to move, click = ask a question, right-click = menu.\n"
                 "Space = random animation, 1-4 = size, M = mute, C = next character, Esc = quit.\n"
                 "Right-click > Character switches between Clippit, Chip and any other manifest it finds.\n";
@@ -3043,6 +3205,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show) {
             return 0;
         } else { wcsncpy(startW, a, MAXNAME - 1); WideCharToMultiByte(CP_ACP, 0, a, -1, start, MAXNAME, NULL, NULL); }
     }
+
+    if (wantMcp || sendArg) { xManifest = manifest; return wantMcp ? mcp_main() : send_main(sendArg); }
 
     /* a Chippy already running: drive it through its pipe */
     if (!forceNew) {
