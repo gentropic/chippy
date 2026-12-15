@@ -14,7 +14,7 @@ through a control pipe.
 - **Mr Variogram**: a variogram model with eyes, in soft clay, and his experimental dots. He tries on models
   like outfits, paints kriged surfaces and, when he's feeling wizardy, splits into simulation realisations.
 
-**On the web:** [gentropic.github.io/chippy](https://gentropic.github.io/chippy/) has Mr Variogram drawn live in your
+**On the web:** [gentropic.org/chippy](https://gentropic.org/chippy/) has Mr Variogram drawn live in your
 browser (three.js, WebGL2), with balloons, questions and tips. In Chrome and Edge he can pop out into a small window
 that stays on top of your other apps. Nothing to install.
 
