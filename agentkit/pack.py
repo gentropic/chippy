@@ -71,7 +71,8 @@ def frame_key(f):
     return f.get("key") or hashlib.sha1(json.dumps(f, sort_keys=True).encode()).hexdigest()[:16]
 
 
-def pack(app: pathlib.Path, name: str, density: int = 1, bmp: bool = False, display: str | None = None):
+def pack(app: pathlib.Path, name: str, density: int = 1, bmp: bool = False, display: str | None = None, prep=None):
+    """prep: an optional function(img) -> img applied to each rendered frame before effects (e.g. fading a shadow at the edges)."""
     out = app / "out"
     doc = json.loads((out / "frames.json").read_text(encoding="utf-8"))
     FW, FH = doc["size"][0] * density, doc["size"][1] * density
@@ -85,6 +86,8 @@ def pack(app: pathlib.Path, name: str, density: int = 1, bmp: bool = False, disp
         img = Image.open(png).convert("RGBA")
         if img.size != (FW, FH):
             img = img.resize((FW, FH), Image.LANCZOS)
+        if prep:
+            img = prep(img)
         fxp = out / "frames" / f"{key}.fx.json"
         sprites[k] = draw_fx(img, json.loads(fxp.read_text()) if fxp.exists() else [], density)
     if missing:
