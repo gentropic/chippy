@@ -181,10 +181,12 @@ It works like the real thing: you turn the net under the acetate and trace along
 - **Turning the net is the main control**: **Alt+drag** anywhere on it (as with a finger on the net), the mouse wheel (1° a
   notch, 10° with Shift), the arrow keys, or drag the rim around it. **N** turns it back to north. The board outside moves
   the window.
-- **Click**: a point (a line or a pole).
-- **Drag**: trace an arc along the net's great circle through where you pressed, following the printed net in its current
-  rotation. **Shift+drag**: along its small circle instead.
-- **Ctrl-click**: the net's whole great circle through that point. **Ctrl+Shift-click**: its whole small circle.
+- **Click**: a point (a line or a pole). **Ctrl-click**: the net's whole great circle through it; **Ctrl+Shift-click**: its
+  whole small circle.
+- **Drag**: trace from where you pressed, following the printed net in its current rotation. The modifiers act live while
+  you drag, and what you hold when you let go is what's inked: nothing, an arc along the net's great circle; **Shift**,
+  along its small circle; **Ctrl**, the whole great circle; **Ctrl+Shift**, the whole small circle. Press or release them
+  mid-drag to switch.
 - The readout shows the net's turn, and under the cursor the trend/plunge and the great circle you're on (dip direction/
   dip). Ctrl+Z undoes; the menu clears the acetate and sets the size. The size follows hers: 2.4x, 3.2x or 4x her sprite at
   Chippy's current scale. **Enter** submits, **Esc** closes.

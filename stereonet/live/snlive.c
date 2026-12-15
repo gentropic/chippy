@@ -903,47 +903,61 @@ static void net_gc_plane(const float *d, float *dd, float *dip) {
     if (c[0] * c[0] + c[2] * c[2] < 1e-10f) c[0] = 1;
     net_to_geo(c, g); vec_tp(g, &tr, &pl); *dd = fmodf(tr + 180, 360); *dip = 90 - pl;
 }
-/* A click is a point. A drag past a few pixels traces an arc along the net's great circle through the press point
-   (Shift: its small circle), following the cursor; release keeps it. Ctrl-click inks the net's whole great circle through
-   the point (with Shift, its whole small circle). The net turns with Alt+drag anywhere on it, the wheel, the arrow keys or
-   its rim. */
-static int pressed, tracing, traceSmall, pressX, pressY;
-static float pressU, pressV, tw[3], tphi0, tphi, tpsi0, tpsi, talpha;
-static void trace_begin(void) {
+/* A click is a point (Ctrl: the net's whole great circle through it; Ctrl+Shift: its whole small circle). A drag past a
+   few pixels traces from the press point, and the modifiers act live while you drag: nothing, an arc along the net's great
+   circle; Shift, along its small circle; Ctrl, the whole great circle; Ctrl+Shift, the whole small circle. Press or release
+   them mid-drag and it changes; what you hold when you let go is what's inked. Alt+drag turns the net from anywhere on it. */
+static int pressed, tracing, pressX, pressY, liveMods = -1;
+static float pressU, pressV, lastU, lastV, tw[3], tphi0, tpsi0, talpha;
+static int mkFlags;   /* the mouse message's MK_ flags, when the window passes them (posted test input carries them; real input sets both) */
+static int mods(void) {   /* bit 0 Shift, bit 1 Ctrl */
+    return ((GetKeyState(VK_SHIFT) & 0x8000) || (mkFlags & MK_SHIFT) ? 1 : 0) | ((GetKeyState(VK_CONTROL) & 0x8000) || (mkFlags & MK_CONTROL) ? 2 : 0);
+}
+static void trace_begin(void) {   /* the press point on the net: its great circle (the meridian) and its small circle */
     float d[3], n[3], l;
     uv_dir(pressU, pressV, d); geo_to_net(d, n);
-    if (!traceSmall) {   /* the meridian: cos(phi) N' + sin(phi) w, w = d' without its N component */
-        tw[0] = n[0]; tw[1] = 0; tw[2] = n[2]; l = sqrtf(tw[0] * tw[0] + tw[2] * tw[2]);
-        if (l < 1e-5f) { tw[0] = 1; tw[2] = 0; l = 1; }
-        tw[0] /= l; tw[2] /= l;
-        tphi0 = tphi = atan2f(n[0] * tw[0] + n[2] * tw[2], n[1]);
-    } else {             /* the small circle round the net's N-S axis: cos(a) N' + sin(a) (cos(psi) E' + sin(psi) D) */
-        talpha = acosf(clampf(n[1], -1, 1)); tpsi0 = tpsi = atan2f(n[2], n[0]);
-    }
+    tw[0] = n[0]; tw[1] = 0; tw[2] = n[2]; l = sqrtf(tw[0] * tw[0] + tw[2] * tw[2]);   /* meridian: cos(phi) N' + sin(phi) w */
+    if (l < 1e-5f) { tw[0] = 1; tw[2] = 0; l = 1; }
+    tw[0] /= l; tw[2] /= l;
+    tphi0 = atan2f(n[0] * tw[0] + n[2] * tw[2], n[1]);
+    talpha = acosf(clampf(n[1], -1, 1)); tpsi0 = atan2f(n[2], n[0]);                    /* small circle: angle a from N', psi around */
     tracing = 1;
 }
-static void trace_update(float u, float v) {
-    float d[3], n[3];
+static void whole_item(int shift, float u, float v, Item *it) {   /* the net's whole great circle (or small circle) through a point */
+    float tr, pl, d[3], n[3];
+    net_to_tp(u, v, &tr, &pl); lineVec(tr, pl, d);
+    memset(it, 0, sizeof *it);
+    if (!shift) { it->kind = K_PLANE; net_gc_plane(d, &it->a[0], &it->a[1]); }
+    else {   /* about the nearer end of the net's N-S axis (half-angle up to 90) */
+        float half, ax = fmodf(-pose.net / D2R + 720, 360);
+        geo_to_net(d, n); half = acosf(clampf(n[1], -1, 1)) / D2R;
+        if (half > 90) { half = 180 - half; ax = fmodf(ax + 180, 360); }
+        it->kind = K_SMALL; it->a[0] = ax; it->a[1] = 0; it->a[2] = half;
+    }
+}
+static void trace_update(float u, float v) {   /* the live item from the press point, the cursor and the modifiers now */
+    float d[3], n[3]; int m = mods();
+    lastU = u; lastV = v; liveMods = m; liveOn = 1;
+    if (m & 2) { whole_item(m & 1, pressU, pressV, &liveItem); draw_ink(); framesOwed = 2; return; }
     uv_dir(u, v, d); geo_to_net(d, n);
-    liveItem.kind = traceSmall ? K_SARC : K_ARC; liveOn = 1;
-    if (!traceSmall) {
-        float a[3], b[3], g0[3], g1[3], tr, pl;
-        tphi = clampf(atan2f(n[0] * tw[0] + n[2] * tw[2], n[1]), 0, PI);   /* within the lower half: N to S */
+    if (!(m & 1)) {
+        float a[3], b[3], g0[3], g1[3], tr, pl, phi = clampf(atan2f(n[0] * tw[0] + n[2] * tw[2], n[1]), 0, PI);   /* within the lower half: N to S */
         a[0] = tw[0] * sinf(tphi0); a[1] = cosf(tphi0); a[2] = tw[2] * sinf(tphi0);
-        b[0] = tw[0] * sinf(tphi); b[1] = cosf(tphi); b[2] = tw[2] * sinf(tphi);
+        b[0] = tw[0] * sinf(phi); b[1] = cosf(phi); b[2] = tw[2] * sinf(phi);
         net_to_geo(a, g0); net_to_geo(b, g1);
+        liveItem.kind = K_ARC;
         vec_tp(g0, &tr, &pl); liveItem.a[0] = tr; liveItem.a[1] = pl;
         vec_tp(g1, &tr, &pl); liveItem.a[2] = tr; liveItem.a[3] = pl;
     } else {
-        tpsi = clampf(atan2f(n[2], n[0]), 0, PI);
+        liveItem.kind = K_SARC;
         liveItem.a[0] = fmodf(-pose.net / D2R + 720, 360);   /* the net's N, as a geographic trend */
-        liveItem.a[1] = talpha / D2R; liveItem.a[2] = tpsi0; liveItem.a[3] = tpsi;
+        liveItem.a[1] = talpha / D2R; liveItem.a[2] = tpsi0; liveItem.a[3] = clampf(atan2f(n[2], n[0]), 0, PI);
     }
     draw_ink(); framesOwed = 2;
 }
+static void trace_poll(void) { if (tracing && mods() != liveMods) trace_update(lastU, lastV); }   /* a modifier pressed or let go mid-drag */
 static void turn_net(float deg) { pose.net += deg * D2R; framesOwed = 2; }
 static int tool_hit(int x, int y) { float u, v; int z; if (animDir || animT < 1) return 0; z = zone(x, y, &u, &v); return z == Z_NET || z == Z_RIM || dragTurn || pressed; }
-static int mkFlags;   /* the mouse message's MK_ flags, when the window passes them (posted test clicks carry them; real input sets both) */
 static void tool_down(HWND h, int x, int y) {
     float u, v; int z;
     if (animDir || animT < 1) return;
@@ -951,22 +965,10 @@ static void tool_down(HWND h, int x, int y) {
     if (GetEnvironmentVariableA("SNLIVE_LOG", NULL, 0)) { FILE *f = fopen("snlive.log", "a"); if (f) { fprintf(f, "down %d,%d zone %d net %.3f,%.3f\n", x, y, z, u, v); fclose(f); } }
     if (z == Z_RIM) { dragTurn = 1; turnFrom = atan2f(v, u); netFrom = pose.net; SetCapture(h); }
     else if (z == Z_NET) {
-        int shift = (GetKeyState(VK_SHIFT) & 0x8000) || (mkFlags & MK_SHIFT), whole = (GetKeyState(VK_CONTROL) & 0x8000) || (mkFlags & MK_CONTROL);
         if (GetKeyState(VK_MENU) & 0x8000) {   /* Alt+drag: turn the net from wherever you hold it, as with a finger on it */
             dragTurn = 1; turnFrom = atan2f(v, u); netFrom = pose.net; SetCapture(h); return;
         }
-        if (whole) {   /* Ctrl-click: the net's whole great circle through the point (Shift: its whole small circle) */
-            float tr, pl, d[3], n[3], dd, dip;
-            net_to_tp(u, v, &tr, &pl); lineVec(tr, pl, d);
-            if (!shift) { net_gc_plane(d, &dd, &dip); add_item(K_PLANE, dd, dip, 0, 0, 0); }
-            else {   /* about the nearer end of the net's N-S axis (half-angle up to 90) */
-                float half = acosf(clampf(n[1], -1, 1)) / D2R, ax = fmodf(-pose.net / D2R + 720, 360);
-                if (half > 90) { half = 180 - half; ax = fmodf(ax + 180, 360); }
-                add_item(K_SMALL, ax, 0, half, 0, 0);
-            }
-            return;
-        }
-        pressed = 1; tracing = 0; traceSmall = shift; pressX = x; pressY = y; pressU = u; pressV = v; SetCapture(h);
+        pressed = 1; tracing = 0; pressX = x; pressY = y; pressU = u; pressV = v; SetCapture(h);
     }
 }
 static void tool_move(int x, int y) {
@@ -982,16 +984,20 @@ static void tool_up(void) {
     if (dragTurn) { dragTurn = 0; ReleaseCapture(); return; }
     if (!pressed) return;
     pressed = 0; ReleaseCapture();
-    if (tracing) {   /* keep the traced arc */
+    if (tracing) {   /* keep what's traced, as the modifiers say now */
+        if (mods() != liveMods) trace_update(lastU, lastV);
         tracing = 0; liveOn = 0;
-        if ((liveItem.kind == K_ARC && (fabsf(liveItem.a[0] - liveItem.a[2]) > 0.05f || fabsf(liveItem.a[1] - liveItem.a[3]) > 0.05f))
+        if (liveItem.kind == K_PLANE || liveItem.kind == K_SMALL
+            || (liveItem.kind == K_ARC && (fabsf(liveItem.a[0] - liveItem.a[2]) > 0.05f || fabsf(liveItem.a[1] - liveItem.a[3]) > 0.05f))
             || (liveItem.kind == K_SARC && fabsf(liveItem.a[3] - liveItem.a[2]) > 0.002f))
             add_item(liveItem.kind, liveItem.a[0], liveItem.a[1], liveItem.a[2], liveItem.a[3], 0);
         else { draw_ink(); framesOwed = 2; }
         return;
     }
-    {   /* a click: a point */
-        float tr, pl; net_to_tp(pressU, pressV, &tr, &pl); add_item(K_LINE, tr, pl, 0, 0, 0);
+    {   /* a click: a point, or (Ctrl) the whole circle through it */
+        int m = mods();
+        if (m & 2) { Item it; whole_item(m & 1, pressU, pressV, &it); add_item(it.kind, it.a[0], it.a[1], it.a[2], it.a[3], 0); }
+        else { float tr, pl; net_to_tp(pressU, pressV, &tr, &pl); add_item(K_LINE, tr, pl, 0, 0, 0); }
     }
 }
 static void sn_wheel_(int delta, int shift) { turn_net((float)delta / 120 * (shift ? 10 : 1)); }
@@ -1086,7 +1092,9 @@ static void frame_into(BYTE *buf) {
         wchar_t txt[260], at[120] = L"";
         float turn = fmodf(-pose.net / D2R + 720, 360);
         if (tracing && liveItem.kind == K_ARC) _snwprintf(at, 119, L"tracing %.0f\u00b0 along the net's great circle", angle_between(liveItem.a[0], liveItem.a[1], liveItem.a[2], liveItem.a[3]));
-        else if (tracing) _snwprintf(at, 119, L"tracing %.0f\u00b0 along the net's small circle", fabsf(liveItem.a[3] - liveItem.a[2]) / D2R);
+        else if (tracing && liveItem.kind == K_SARC) _snwprintf(at, 119, L"tracing %.0f\u00b0 along the net's small circle", fabsf(liveItem.a[3] - liveItem.a[2]) / D2R);
+        else if (tracing && liveItem.kind == K_PLANE) _snwprintf(at, 119, L"the whole great circle %03.0f/%02.0f (let go of Ctrl for an arc)", liveItem.a[0], liveItem.a[1]);
+        else if (tracing) _snwprintf(at, 119, L"the whole small circle, %.0f\u00b0 about the net's axis (let go of Ctrl for an arc)", liveItem.a[2]);
         else if (hoverU < 5) { float tr, pl, d[3], dd, dip; net_to_tp(hoverU, hoverV, &tr, &pl); lineVec(tr, pl, d); net_gc_plane(d, &dd, &dip);
             _snwprintf(at, 119, L"%03.0f/%02.0f  \u00b7  on great circle %03.0f/%02.0f", tr, pl, dd, dip); }
         at[119] = 0;
@@ -1122,7 +1130,7 @@ const char *sn_frame(BYTE *buf, int cx, int cy, int *drawn) {
     jmp_buf jb;
     (void)cx; (void)cy;
     *drawn = 0;
-    anim_step();
+    anim_step(); trace_poll();
     if (framesOwed <= 0) return NULL;
     framesOwed--; *drawn = 1;
     snJump = &jb;
@@ -1150,6 +1158,7 @@ void sn_end(void) { toolMode = 0; dragTurn = 0; pressed = tracing = 0; liveOn = 
 static HWND hwnd; static HDC memdc; static HBITMAP dib; static BYTE *dibBits;
 static void present(void) {
     POINT src = {0, 0}; SIZE sz = {FW, FH}; BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    trace_poll();
     if (framesOwed <= 0) return;   /* nothing changed: no frame */
     framesOwed--;
     frame_into(dibBits);
@@ -1164,9 +1173,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return r == HTCLIENT ? HTCAPTION : r; }
     case WM_SETCURSOR: if (toolMode && LOWORD(lp) == HTCLIENT) { SetCursor(LoadCursor(NULL, dragTurn ? IDC_SIZEALL : IDC_CROSS)); return TRUE; } break;
     case WM_LBUTTONDOWN: if (toolMode) { mkFlags = (int)GET_KEYSTATE_WPARAM(wp); tool_down(h, GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); mkFlags = 0; } return 0;
-    case WM_MOUSEMOVE: if (toolMode) { TRACKMOUSEEVENT te = {sizeof te, TME_LEAVE, h, 0}; TrackMouseEvent(&te); tool_move(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); } return 0;
+    case WM_MOUSEMOVE: if (toolMode) { TRACKMOUSEEVENT te = {sizeof te, TME_LEAVE, h, 0}; TrackMouseEvent(&te); mkFlags = (int)GET_KEYSTATE_WPARAM(wp); tool_move(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); } return 0;
     case WM_MOUSELEAVE: hoverU = 9; framesOwed = 2; return 0;
-    case WM_LBUTTONUP: tool_up(); return 0;
+    case WM_LBUTTONUP: mkFlags = (int)GET_KEYSTATE_WPARAM(wp); tool_up(); mkFlags = 0; return 0;
     case WM_MOUSEWHEEL: if (toolMode) sn_wheel_(GET_WHEEL_DELTA_WPARAM(wp), (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) != 0); return 0;
     case WM_NCRBUTTONUP: case WM_RBUTTONUP:
         if (toolMode) { if (tool_menu(h) != TOOL_GOING) DestroyWindow(h); return 0; }
