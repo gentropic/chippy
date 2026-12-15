@@ -170,6 +170,38 @@ from roughness noise, as they do in Cycles. It reads `chip-rest.mesh` and `studi
 writes. For now he only rests and follows the cursor with his eyes. The pre-rendered `.pak` sets stay the default for
 both characters.
 
+## Mistereo's stereonet tool: plot on her
+
+Mistereo is a pocket field stereonet (`../stereonet/`), and she works as one. With her as the character, right-click ›
+**Use me as a stereonet**, or send `{"cmd": "stereonet"}` on the pipe. Her window grows and she turns to face you, drawn
+live with Direct3D 11 (`../stereonet/live/snlive.c`, linked in).
+
+- **Inside the net, click to plot.** The tools are on the right-click menu, or keys 1-5:
+  1. a line or pole;
+  2. a plane, by clicking its pole;
+  3. a plane through two points;
+  4. a great-circle arc between two points;
+  5. a small circle: its axis, then a point on it.
+- **The rim around the net turns it**, as on the real thing, to bring points onto one great circle. **N** turns it back.
+  The board outside moves the window.
+- The readout shows the trend and plunge under the cursor (for the pole tool, the plane too). Ctrl+Z undoes, the menu
+  clears the acetate and sets the size (420, 560 or 720 px), **Enter** submits and **Esc** closes.
+- Curves that cross the primitive wrap to the other side, as on paper (Schmidt net: equal-area, lower hemisphere).
+
+From the pipe it can open with data already plotted, and it replies when the window closes:
+
+```json
+{"cmd": "stereonet", "lines": [[120, 40], {"trend": 200, "plunge": 15}], "planes": [[60, 30]], "size": "medium"}
+```
+```json
+{"submitted": true, "plot": {"net": "schmidt (equal-area, lower hemisphere)", "net_turn_deg": 0.0,
+ "lines": [{"trend": 120.0, "plunge": 40.0}, ...], "planes": [{"dip_direction": 60.0, "dip": 30.0}],
+ "arcs": [{"from": {...}, "to": {...}, "angle": 86.5}], "small_circles": [{"axis": {...}, "half_angle": 27.6}]}}
+```
+
+Started from the menu, the plot goes to the clipboard as JSON instead. `../stereonet/live/out/snlive.exe --tool [--out
+plot.json]` runs the same tool on its own.
+
 ## Driving Chippy from the command line
 
 A second `chippy.exe` is just a client of the running one's pipe (below):

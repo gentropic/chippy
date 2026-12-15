@@ -560,7 +560,11 @@ static BYTE *read_all(const wchar_t *path, DWORD *n) {
 static wchar_t envPath[MAX_PATH];
 static void load_env(void) {   /* out/sn-studio.env (bake.py): 8 reflection levels + the diffuse SH */
     DWORD n; BYTE *b; int i;
-    if (!envPath[0]) { wchar_t *q; GetModuleFileNameW(NULL, envPath, MAX_PATH); if ((q = wcsrchr(envPath, L'\\')) != NULL) *q = 0; wcscat(envPath, L"\\sn-studio.env"); }
+    if (!envPath[0]) {   /* beside the exe (a release), else the repo's stereonet\live\out (chippy.exe runs from player\out) */
+        wchar_t *q; GetModuleFileNameW(NULL, envPath, MAX_PATH); if ((q = wcsrchr(envPath, L'\\')) != NULL) *q = 0;
+        { wchar_t alt[MAX_PATH]; _snwprintf(alt, MAX_PATH, L"%s\\..\\..\\stereonet\\live\\out\\sn-studio.env", envPath);
+          wcscat(envPath, L"\\sn-studio.env"); if (GetFileAttributesW(envPath) == INVALID_FILE_ATTRIBUTES) GetFullPathNameW(alt, MAX_PATH, envPath, NULL); }
+    }
     if (!(b = read_all(envPath, &n)) || memcmp(b, "CEN2", 4)) die("sn-studio.env not found (run stereonet/live/bake.py)");
     {
         int w = ((int *)b)[1], h = ((int *)b)[2], nl = ((int *)b)[3], l;
@@ -785,6 +789,17 @@ static void save_bmp(const wchar_t *path, const BYTE *pre) {   /* 32-bit bottom-
     fclose(f);
 }
 
+/* --line t,p and --plane dd,dip: start with these on the acetate (chippy's stereonet command passes its data this way) */
+static int data_arg(wchar_t **argv, int i, int argc) {
+    char a[64]; float x, y;
+    if (i + 1 >= argc) return 0;
+    WideCharToMultiByte(CP_UTF8, 0, argv[i + 1], -1, a, 64, NULL, NULL);
+    if (sscanf(a, "%f,%f", &x, &y) != 2) return 0;
+    if (!wcscmp(argv[i], L"--line") && nItems < MAXITEMS) { Item *it = &items[nItems++]; memset(it, 0, sizeof *it); it->kind = K_LINE; it->a[0] = x; it->a[1] = y; return 1; }
+    if (!wcscmp(argv[i], L"--plane") && nItems < MAXITEMS) { Item *it = &items[nItems++]; memset(it, 0, sizeof *it); it->kind = K_PLANE; it->a[0] = x; it->a[1] = y; return 1; }
+    return 0;
+}
+
 /* ---------------------------------------------------------------- tool mode: picking, input, readout */
 static int framesOwed = 2, submitted, dragTurn, sizeIx = 1;
 static float turnFrom, netFrom, hoverU = 9, hoverV = 9;
@@ -957,7 +972,48 @@ static void frame_into(BYTE *buf) {
     }
 }
 
-#ifndef SN_EMBED
+#ifdef SN_EMBED
+/* ---------------------------------------------------------------- for chippy.exe: tool mode inside its own window */
+static int d3dUp;
+const char *sn_begin(HWND h, int argc, wchar_t **argv) {   /* NULL, or what's wrong; options: --out file, --line t,p, --plane dd,dip, --size 0-2 */
+    jmp_buf jb; int i;
+    (void)h;
+    nItems = 0; pendingN = 0; tool = T_LINE; outPath[0] = 0; submitted = 0; dragTurn = 0; hoverU = 9;
+    for (i = 0; i < argc; i++) {
+        if (!wcscmp(argv[i], L"--out") && i + 1 < argc) GetFullPathNameW(argv[++i], MAX_PATH, outPath, NULL);
+        else if (!wcscmp(argv[i], L"--size") && i + 1 < argc) { int k = _wtoi(argv[++i]); sizeIx = k < 0 ? 0 : k > 2 ? 2 : k; }
+        else if (data_arg(argv, i, argc)) i++;
+    }
+    toolMode = 1; tool_layout();
+    snJump = &jb;
+    if (setjmp(jb)) { snJump = NULL; d3dUp = 0; dev = NULL; ctx = NULL; rtW = rtH = 0; toolMode = 0; return snErr; }
+    if (!d3dUp) { init_d3d(); d3dUp = 1; }
+    snJump = NULL;
+    draw_ink(); framesOwed = 2;
+    return NULL;
+}
+void sn_size(int *w, int *h) { *w = FW; *h = FH; }
+const char *sn_frame(BYTE *buf, int cx, int cy, int *drawn) {
+    jmp_buf jb;
+    (void)cx; (void)cy;
+    *drawn = 0;
+    if (framesOwed <= 0) return NULL;
+    framesOwed--; *drawn = 1;
+    snJump = &jb;
+    if (setjmp(jb)) { snJump = NULL; d3dUp = 0; dev = NULL; ctx = NULL; rtW = rtH = 0; return snErr; }
+    frame_into(buf);
+    snJump = NULL;
+    return NULL;
+}
+int sn_hit(int x, int y) { return tool_hit(x, y); }
+int sn_hot(void) { return dragTurn ? 2 : hoverU < 5 ? 1 : 0; }   /* 1: over the net (a crosshair), 2: turning it */
+void sn_down(HWND h, int x, int y) { tool_down(h, x, y); }
+void sn_move(int x, int y) { tool_move(x, y); }
+void sn_up(void) { tool_up(); }
+int sn_menu(HWND h) { int r = tool_menu(h); return r; }
+int sn_key(WPARAM wp) { return tool_key(wp); }
+void sn_end(void) { toolMode = 0; dragTurn = 0; }
+#else
 static HWND hwnd; static HDC memdc; static HBITMAP dib; static BYTE *dibBits;
 static void present(void) {
     POINT src = {0, 0}; SIZE sz = {FW, FH}; BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
@@ -1000,6 +1056,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show) {
         else if (!wcscmp(argv[i], L"--tool")) toolMode = 1;
         else if (!wcscmp(argv[i], L"--pick") && i + 1 < argc) { char a[64]; WideCharToMultiByte(CP_UTF8, 0, argv[++i], -1, a, 64, NULL, NULL); sscanf(a, "%d,%d", &pickX, &pickY); }
         else if (!wcscmp(argv[i], L"--out") && i + 1 < argc) GetFullPathNameW(argv[++i], MAX_PATH, outPath, NULL);
+        else if (data_arg(argv, i, argc)) i++;
         else if (!wcscmp(argv[i], L"--eye") && i + 1 < argc) { char a[128]; WideCharToMultiByte(CP_UTF8, 0, argv[++i], -1, a, 128, NULL, NULL); sscanf(a, "%f,%f,%f", &CAM_EYE.x, &CAM_EYE.y, &CAM_EYE.z); }
         else if (!wcscmp(argv[i], L"--at") && i + 1 < argc) { char a[128]; WideCharToMultiByte(CP_UTF8, 0, argv[++i], -1, a, 128, NULL, NULL); sscanf(a, "%f,%f,%f,%f", &CAM_AT.x, &CAM_AT.y, &CAM_AT.z, &VIEW); }
         else if (!wcscmp(argv[i], L"--pose") && i + 1 < argc) { char a[256]; WideCharToMultiByte(CP_UTF8, 0, argv[++i], -1, a, 256, NULL, NULL);

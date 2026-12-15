@@ -149,6 +149,28 @@ void vg_up(void);
 int vg_menu(HWND h);
 int vg_key(WPARAM wp);
 void vg_end(void);
+/* Mistereo's tool mode (../stereonet/live/snlive.c, linked in with SN_EMBED): the same shape of API */
+const char *sn_begin(HWND h, int argc, wchar_t **argv);
+void sn_size(int *w, int *h);
+const char *sn_frame(BYTE *buf, int cx, int cy, int *drawn);
+int sn_hit(int x, int y);
+int sn_hot(void);
+void sn_down(HWND h, int x, int y);
+void sn_move(int x, int y);
+void sn_up(void);
+int sn_menu(HWND h);
+int sn_key(WPARAM wp);
+void sn_end(void);
+/* a live mode takes over the window (Mr Variogram's fit, Mistereo's stereonet); both answer through the same path */
+typedef struct {
+    const char *(*begin)(HWND, int, wchar_t **); void (*size)(int *, int *); const char *(*frame)(BYTE *, int, int, int *);
+    int (*hit)(int, int); int (*hot)(void); void (*down)(HWND, int, int); void (*move)(int, int); void (*up)(void);
+    int (*menu)(HWND); int (*key)(WPARAM); void (*end)(void);
+    const char *event, *result;   /* the event it raises, the reply's key for what was submitted */
+} LiveOps;
+static const LiveOps LIVE_FIT = {vg_begin, vg_size, vg_frame, vg_hit, vg_hot, vg_down, vg_move, vg_up, vg_menu, vg_key, vg_end, "fit", "fit"};
+static const LiveOps LIVE_SN = {sn_begin, sn_size, sn_frame, sn_hit, sn_hot, sn_down, sn_move, sn_up, sn_menu, sn_key, sn_end, "stereonet", "plot"};
+static const LiveOps *live = &LIVE_FIT;
 
 static void die(const char *msg) { MessageBoxA(NULL, msg, "chippy", MB_ICONERROR); ExitProcess(1); }
 static int px(int n) { return MulDiv(n, g_dpi, 96); }
@@ -2291,6 +2313,7 @@ static void tiphuge_create(HINSTANCE inst) {
 #define ID_MUTE 2
 #define ID_ASK 3
 #define ID_RANDOM 4
+#define ID_STEREONET 5   /* Mistereo only: use her as a pocket stereonet */
 #define ID_SCALE 10      /* 11..14 */
 #define ID_IDLE 20       /* 20..22 */
 #define ID_SAY 30        /* 30..49 */
@@ -2566,6 +2589,7 @@ static void open_character_dialog(void) {
         MessageBoxA(hwnd, "That isn't a character manifest (its first line must be CHAR, with a .pak or .bmp of sprites beside it).", "chippy", MB_ICONINFORMATION);
 }
 
+static const char *stereonet_start(JV *req, const Pending *pending);
 static void context_menu(int x, int y) {
     HMENU m = CreatePopupMenu(), sub = CreatePopupMenu(), sc = CreatePopupMenu(), id = CreatePopupMenu(), sy = CreatePopupMenu(), cm = CreatePopupMenu();
     int *order = (int *)malloc(nAnims * sizeof(int)), i, cmd;
@@ -2590,6 +2614,7 @@ static void context_menu(int x, int y) {
     AppendMenuA(m, MF_POPUP, (UINT_PTR)sy, "Say &something");
     AppendMenuA(m, MF_POPUP, (UINT_PTR)sub, "&Animate");
     AppendMenuA(m, MF_STRING, ID_RANDOM, "Do something! (&Space)");
+    if (!_stricmp(charName, "stereonet")) AppendMenuA(m, MF_STRING, ID_STEREONET, "Use me as a &stereonet (plot on me)");
     AppendMenuA(m, MF_SEPARATOR, 0, NULL);
     for (i = 0; i < nChars; i++)
         AppendMenuA(cm, MF_STRING | (!_stricmp(chars[i].path, manifestPath) ? MF_CHECKED : 0), ID_CHAR + i, chars[i].name);
@@ -2610,6 +2635,7 @@ static void context_menu(int x, int y) {
     else if (cmd == ID_MUTE) { muted = !muted; if (muted) PlaySoundA(NULL, NULL, 0); settings_save(SAVE_MUTE); }
     else if (cmd == ID_ASK) ask_show();
     else if (cmd == ID_RANDOM) request(random_anim());
+    else if (cmd == ID_STEREONET) { const char *e = stereonet_start(NULL, NULL); if (e) { WCHAR w[256]; MultiByteToWideChar(CP_UTF8, 0, e, -1, w, 256); say(w, 1); } }
     else if (cmd > ID_SCALE && cmd <= ID_SCALE + 4) { set_scale(cmd - ID_SCALE); settings_save(SAVE_SCALE); }
     else if (cmd >= ID_IDLE && cmd <= ID_IDLE + 2) { set_idle(cmd - ID_IDLE); settings_save(SAVE_IDLE); }
     else if (cmd >= ID_SAY && cmd < ID_SAY + 20) run_example(cmd - ID_SAY);
@@ -2737,6 +2763,9 @@ static int fit_write_csv(JV *data, const WCHAR *path) {   /* [[lag, gamma, pairs
 
 static const char *fitError;   /* set when the renderer failed mid-fit */
 static void fit_end(int submittedOk);
+static void live_resize(void);
+static const char *live_takeover(const Pending *pending);
+static void clipboard_utf8(const char *s);
 
 static void fit_present(void) {
     POINT cur, src = {0, 0};
@@ -2745,7 +2774,7 @@ static void fit_present(void) {
     BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
     GetCursorPos(&cur); GetWindowRect(hwnd, &r);
     int drawn;
-    if ((fitError = vg_frame(fitBits, cur.x - r.left, cur.y - r.top, &drawn)) != NULL) { fit_end(0); return; }   /* the GPU went away: give up this fit */
+    if ((fitError = live->frame(fitBits, cur.x - r.left, cur.y - r.top, &drawn)) != NULL) { fit_end(0); return; }   /* the GPU went away: give up this fit */
     if (!drawn) return;   /* nothing changed: the window keeps its last frame */
     sz.cx = fitW; sz.cy = fitH;
     UpdateLayeredWindow(hwnd, NULL, NULL, &sz, fitDC, &src, 0, &bf, ULW_ALPHA);
@@ -2754,7 +2783,8 @@ static void fit_present(void) {
 static void fit_end(int submittedOk) {   /* back to the character, then the reply */
     Buf r = {0};
     char *json = NULL, *c;
-    vg_end();
+    int fromMenu = fitPending.slot < 0;
+    live->end();
     KillTimer(hwnd, T_FITFRAME);
     fitLive = 0;
     if (fitBmp) { DeleteObject(fitBmp); fitBmp = NULL; }
@@ -2772,13 +2802,18 @@ static void fit_end(int submittedOk) {   /* back to the character, then the repl
     }
     if (json) {
         for (c = json; *c; c++) if (*c == '\r' || *c == '\n') *c = ' ';   /* one line on the pipe */
-        b_puts(&r, "{\"submitted\":true,\"fit\":"); b_puts(&r, json); b_puts(&r, "}");
+        b_puts(&r, "{\"submitted\":true,\""); b_puts(&r, live->result); b_puts(&r, "\":"); b_puts(&r, json); b_puts(&r, "}");
+        if (fromMenu && live == &LIVE_SN) {   /* nobody asked through the pipe: the plot goes to the clipboard, and she says so */
+            clipboard_utf8(json);
+            say(L"Copied your plot to the clipboard (JSON).", 0);
+        }
         free(json);
     } else if (fitError) { b_puts(&r, "{\"submitted\":false,\"error\":"); b_jstr8(&r, fitError); b_puts(&r, "}"); }
     else b_puts(&r, "{\"submitted\":false}");
     fitError = NULL;
-    emit_event("fit", strstr(r.s, "\"submitted\":true") ? "\"submitted\":true" : "\"submitted\":false");
+    emit_event(live->event, strstr(r.s, "\"submitted\":true") ? "\"submitted\":true" : "\"submitted\":false");
     pending_ok(&fitPending, r.s);
+    fitPending.slot = -1;
     free(r.s);
     DeleteFileW(fitOut);
     if (fitTempCsv) { int i; for (i = 0; i < fitNCsv; i++) DeleteFileW(fitCsv[i]); }
@@ -2792,28 +2827,27 @@ static int fit_msg(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res) {   /* 
     case WM_NCHITTEST: {
         POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ScreenToClient(h, &pt);
-        *res = vg_hit(pt.x, pt.y) ? HTCLIENT : HTCAPTION;   /* elsewhere: drag the window */
+        *res = live->hit(pt.x, pt.y) ? HTCLIENT : HTCAPTION;   /* elsewhere: drag the window */
         return 1;
     }
-    case WM_SETCURSOR: if (!vg_hot()) return 0; SetCursor(LoadCursor(NULL, IDC_SIZEALL)); *res = TRUE; return 1;
-    case WM_LBUTTONDOWN: vg_down(h, GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 1;
-    case WM_MOUSEMOVE: vg_move(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 1;
-    case WM_LBUTTONUP: vg_up(); return 1;
+    case WM_SETCURSOR: { int hot = live->hot(); if (!hot) return 0;
+        SetCursor(LoadCursor(NULL, live == &LIVE_SN && hot == 1 ? IDC_CROSS : IDC_SIZEALL)); *res = TRUE; return 1; }
+    case WM_LBUTTONDOWN: live->down(h, GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 1;
+    case WM_MOUSEMOVE: live->move(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 1;
+    case WM_LBUTTONUP: live->up(); return 1;
     case WM_LBUTTONDBLCLK: case WM_NCLBUTTONDBLCLK: return 1;
-    case WM_RBUTTONUP: case WM_NCRBUTTONUP: done = vg_menu(h); break;
-    case WM_KEYDOWN: done = vg_key(wp); break;
+    case WM_RBUTTONUP: case WM_NCRBUTTONUP: done = live->menu(h); break;
+    case WM_KEYDOWN: done = live->key(wp); break;
     default: return 0;
     }
-    if (done == 1) fit_end(1); else if (done == 2) fit_end(0);   /* vglive.c: FIT_SUBMITTED = 1, FIT_CLOSED = 2 */
+    if (done == 1) fit_end(1); else if (done == 2) fit_end(0);   /* both: SUBMITTED = 1, CLOSED = 2 */
+    else live_resize();   /* its menu may have changed its size */
     return 1;
 }
 
 static const char *fit_start(JV *req, const Pending *pending) {   /* NULL, or an error message */
     JV *data = jget(req, "data"), *csv = jget(req, "csv"), *dirs = jget(req, "directions"), *rot = jget(req, "rotation"), *lock = jget(req, "lock");
     WCHAR tmp[MAX_PATH], cmd[6 * MAX_PATH], extra[96] = L"", locks[256] = L"", **argv;
-    RECT r;
-    BITMAPINFO bi;
-    HDC screen;
     const char *err;
     int ns = (int)jnum(jget(req, "structures"), 1), i, argc;
     if (fitLive) return "a fit is already open";
@@ -2862,15 +2896,18 @@ static const char *fit_start(JV *req, const Pending *pending) {   /* NULL, or an
     else
         _snwprintf(cmd, 6 * MAX_PATH, L"fit --fit \"%s\" --out \"%s\" --structures %d%s", fitCsv[0], fitOut, ns < 1 ? 1 : ns > 3 ? 3 : ns, locks);
     argv = CommandLineToArgvW(cmd, &argc);
+    live = &LIVE_FIT;
     err = vg_begin(hwnd, argc - 1, argv + 1);
     LocalFree(argv);
     if (err) { if (fitTempCsv) for (i = 0; i < fitNCsv; i++) DeleteFileW(fitCsv[i]); return err; }
-    /* this window becomes the fit: balloons closed, the sprites paused, bigger (the bottom-right corner stays) */
-    say_hide(); ask_hide(); choose_dismiss(); tip_close(0);
-    KillTimer(hwnd, T_FRAME); KillTimer(hwnd, T_IDLE); KillTimer(hwnd, T_HOLD);
-    GetWindowRect(hwnd, &fitPrev);
-    vg_size(&fitW, &fitH);
-    screen = GetDC(NULL);
+    return live_takeover(pending);
+}
+
+static void fit_dib(void) {   /* the live mode's frame buffer, at its size */
+    BITMAPINFO bi;
+    HDC screen = GetDC(NULL);
+    if (fitBmp) { DeleteObject(fitBmp); fitBmp = NULL; }
+    if (fitDC) { DeleteDC(fitDC); fitDC = NULL; }
     ZeroMemory(&bi, sizeof bi);
     bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = fitW; bi.bmiHeader.biHeight = -fitH;
     bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
@@ -2878,16 +2915,85 @@ static const char *fit_start(JV *req, const Pending *pending) {   /* NULL, or an
     fitBmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, (void **)&fitBits, NULL, 0);
     SelectObject(fitDC, fitBmp);
     ReleaseDC(NULL, screen);
+}
+static void live_resize(void) {   /* the live mode changed its size: a new buffer, the bottom-right corner stays */
+    int w, h;
+    RECT r;
+    live->size(&w, &h);
+    if (w == fitW && h == fitH) return;
+    fitW = w; fitH = h; fit_dib();
+    GetWindowRect(hwnd, &r);
+    SetWindowPos(hwnd, NULL, r.right - w < 0 ? 0 : r.right - w, r.bottom - h < 0 ? 0 : r.bottom - h, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+static const char *live_takeover(const Pending *pending) {
+    RECT r;
+    /* this window becomes the live mode: balloons closed, the sprites paused, bigger (the bottom-right corner stays) */
+    say_hide(); ask_hide(); choose_dismiss(); tip_close(0);
+    KillTimer(hwnd, T_FRAME); KillTimer(hwnd, T_IDLE); KillTimer(hwnd, T_HOLD);
+    GetWindowRect(hwnd, &fitPrev);
+    live->size(&fitW, &fitH);
+    fit_dib();
     r = fitPrev;
     { int x = r.right - fitW, y = r.bottom - fitH; if (x < 0) x = 0; if (y < 0) y = 0;
       SetWindowPos(hwnd, NULL, x, y, fitW, fitH, SWP_NOZORDER | SWP_NOACTIVATE); }
     fitLive = 1;
-    if (pending) fitPending = *pending;
+    if (pending) fitPending = *pending; else fitPending.slot = -1;
     fit_present();
     if (!fitLive) return NULL;   /* the first frame failed: fit_end has replied already */
     SetForegroundWindow(hwnd);   /* so Enter and Esc reach it */
     SetTimer(hwnd, T_FITFRAME, 16, NULL);
     return NULL;
+}
+
+static void clipboard_utf8(const char *s) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+    HGLOBAL g;
+    if (n <= 0 || !OpenClipboard(hwnd)) return;
+    EmptyClipboard();
+    if ((g = GlobalAlloc(GMEM_MOVEABLE, n * sizeof(WCHAR))) != NULL) {
+        MultiByteToWideChar(CP_UTF8, 0, s, -1, (WCHAR *)GlobalLock(g), n); GlobalUnlock(g);
+        if (!SetClipboardData(CF_UNICODETEXT, g)) GlobalFree(g);
+    }
+    CloseClipboard();
+}
+
+/* Mistereo's tool mode: this window becomes a pocket stereonet. req: lines [[trend, plunge], ...] or [{trend, plunge}],
+   planes [[dip direction, dip], ...] or [{dip_direction, dip}], size small|medium|large (or 0-2). NULL, or what's wrong. */
+static const char *stereonet_start(JV *req, const Pending *pending) {
+    static WCHAR cmd[32768];
+    WCHAR tmp[MAX_PATH], **argv;
+    JV *lines = req ? jget(req, "lines") : NULL, *planes = req ? jget(req, "planes") : NULL, *size = req ? jget(req, "size") : NULL;
+    const char *err;
+    int n, i, argc, k;
+    if (fitLive) return "a live window is already open (a fit or a stereonet)";
+    if (_stricmp(charName, "stereonet")) return "the stereonet tool needs Mistereo (switch character to stereonet first)";
+    GetTempPathW(MAX_PATH, tmp);
+    _snwprintf(fitOut, MAX_PATH, L"%schippy-stereonet-%lu.json", tmp, GetCurrentProcessId());
+    DeleteFileW(fitOut);
+    n = _snwprintf(cmd, 32767, L"stereonet --out \"%s\"", fitOut);
+    k = !size ? 1 : size->t == J_NUM ? (int)size->num : size->t == J_STR ? (!_stricmp(size->str, "small") ? 0 : !_stricmp(size->str, "large") ? 2 : 1) : 1;
+    n += _snwprintf(cmd + n, 32767 - n, L" --size %d", k < 0 ? 0 : k > 2 ? 2 : k);
+    for (k = 0; k < 2; k++) {
+        JV *arr = k ? planes : lines;
+        if (!arr) continue;
+        if (arr->t != J_ARR) return k ? "planes must be a list" : "lines must be a list";
+        for (i = 0; i < arr->n && n < 32000; i++) {
+            JV *it = &arr->items[i];
+            double a, b;
+            if (it->t == J_ARR && it->n >= 2) { a = jnum(&it->items[0], -999); b = jnum(&it->items[1], -999); }
+            else if (it->t == J_OBJ) { a = jnum(jget(it, k ? "dip_direction" : "trend"), -999); b = jnum(jget(it, k ? "dip" : "plunge"), -999); }
+            else return k ? "each plane: [dip direction, dip] or {dip_direction, dip}" : "each line: [trend, plunge] or {trend, plunge}";
+            if (a < -360 || b < 0 || b > 90) return k ? "a plane's dip must be 0-90" : "a line's plunge must be 0-90";
+            n += _snwprintf(cmd + n, 32767 - n, L" --%s %g,%g", k ? L"plane" : L"line", a, b);
+        }
+    }
+    argv = CommandLineToArgvW(cmd, &argc);
+    live = &LIVE_SN;
+    err = sn_begin(hwnd, argc - 1, argv + 1);
+    LocalFree(argv);
+    if (err) return err;
+    fitTempCsv = 0; fitNCsv = 0;
+    return live_takeover(pending);
 }
 
 static void pipe_command(int slot, const char *line) {
@@ -3050,6 +3156,10 @@ static void pipe_command(int slot, const char *line) {
         Pending p;
         p.slot = slot; strcpy(p.id, id);
         if ((err = fit_start(&req, &p)) == NULL) { jv_free(&req); return; }   /* replies when the window closes */
+    } else if (!strcmp(cmd, "stereonet")) {
+        Pending p;
+        p.slot = slot; strcpy(p.id, id);
+        if ((err = stereonet_start(&req, &p)) == NULL) { jv_free(&req); return; }   /* replies when the window closes */
     } else if (!strcmp(cmd, "example")) {   /* the "Say something" menu's entries, by index */
         int i = (int)jnum(jget(&req, "index"), -1), n = 0;
         while (examples[n].label) n++;
@@ -3292,6 +3402,9 @@ static const char *MCP_TOOL =
     "lock?:{nugget:x, sills:[x|null,...], total_sill:x} starts with those fixed (the person can unlock them), "
     "opens Mr Variogram's variogram-fitting window (three of him for directions: geometric anisotropy; autofit, "
     "the person drags to adjust and submits); waits: {submitted, fit:{nugget, structures:[{model,sill,range}], total_sill}}\\n"
+    "{cmd:stereonet, lines?:[[trend,plunge],...], planes?:[[dip_direction,dip],...], size?:small|medium|large} (character stereonet, Mistereo, only) "
+    "turns her into a pocket Schmidt net the person plots on (lines, planes, arcs, small circles; turning the net); "
+    "waits: {submitted, plot:{lines, planes, arcs, small_circles, net_turn_deg}}\\n"
     "{cmd:wait, seconds} pause; {cmd:launch} start Chippy if none is running (any command does that anyway). "
     "In texts, \\\\n is a line break.\","
     "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"commands\":{\"type\":\"array\",\"items\":{\"type\":\"object\","
