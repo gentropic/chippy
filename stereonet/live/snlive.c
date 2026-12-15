@@ -10,6 +10,8 @@
  *   snlive.exe                 a window: drag to move; right-click > Close, or Esc
  *   snlive.exe --shot out.bmp  render one frame (360 x 360, straight alpha) and exit
  *   snlive.exe --set key=2 ... override look parameters (LOOK below)
+ *   snlive.exe --tool [--out plot.json]   tool mode: a pocket stereonet to plot on (right-click for the tools); Enter writes
+ *                              the plot as JSON (exit 0), Esc closes without (exit 1)
  */
 #define WIN32_LEAN_AND_MEAN
 #define _CRT_SECURE_NO_WARNINGS
@@ -359,25 +361,96 @@ static void draw_net(Canvas *cv) {
         seg(cv, m.c + sinf(t) * m.R, m.c - cosf(t) * m.R, m.c + sinf(t) * m.R * (1 + l), m.c - cosf(t) * m.R * (1 + l), s * 0.0016f, ink, 1, 1); }
 }
 
-/* the ink on the acetate (sn.js drawInk): the red index and N, and her signature plane (040/50) */
+/* ---------------------------------------------------------------- the plot (tool mode) and the ink on the acetate */
+/* Everything plotted lives on the acetate, in geographic directions (its red index is north); the net turns underneath
+   as an aid (bring two points onto one great circle, read the plane off it). */
+enum { K_LINE, K_PLANE, K_ARC, K_SMALL };
+typedef struct { int kind; float a[5]; } Item;   /* line: trend, plunge; plane: dip direction, dip; arc: t1, p1, t2, p2; small: trend, plunge, half-angle */
+#define MAXITEMS 512
+static Item items[MAXITEMS];
+static int nItems, toolMode;
+enum { T_LINE, T_PLANE_POLE, T_PLANE_2, T_ARC, T_SMALL, NTOOLS };
+static const wchar_t *TOOL_NAME[NTOOLS] = {L"Line / pole", L"Plane (click its pole)", L"Plane through two points", L"Great-circle arc", L"Small circle (axis, then a point on it)"};
+static int tool = T_LINE, pendingN;
+static float pend[2];          /* the first click of a two-click tool: trend, plunge */
 #define INKS 1024
 static BYTE inkPx[INKS * INKS * 4];
 static int inkDirty = 1;
+static void vec_tp(const float *v, float *trend, float *plunge) {   /* a direction -> trend/plunge (lower hemisphere) */
+    float x = v[0], y = v[1], z = v[2], l = sqrtf(x * x + y * y + z * z);
+    if (z < 0) { x = -x; y = -y; z = -z; }
+    *trend = fmodf(atan2f(x, y) / D2R + 360, 360); *plunge = asinf(clampf(z / l, -1, 1)) / D2R;
+}
+static void net_to_tp(float u, float v, float *trend, float *plunge) {   /* inverse equal-area: a net point -> trend/plunge */
+    float r2 = u * u + v * v, Z, k;
+    if (r2 > 1) { float r = sqrtf(r2); u /= r; v /= r; r2 = 1; }
+    Z = 1 - r2; k = sqrtf(1 + Z);
+    *trend = fmodf(atan2f(u * k, v * k) / D2R + 360, 360); *plunge = asinf(clampf(Z, 0, 1)) / D2R;
+}
+/* a curve in directions, projected, broken where it crosses to the other side of the net (it wraps, as on paper) */
+static void curve(Canvas *cv, const NetMap *m, float (*dirs)[3], int n, float w, const float *rgb, float alpha, unsigned seed) {
+    static float pts[400][2];
+    int i, k = 0;
+    for (i = 0; i < n; i++) {
+        float o[2]; project(dirs[i][0], dirs[i][1], dirs[i][2], o);
+        if (k && (o[0] - pts[k - 1][0]) * (o[0] - pts[k - 1][0]) + (o[1] - pts[k - 1][1]) * (o[1] - pts[k - 1][1]) > 0.25f) {
+            if (k > 1) polyline(cv, m, (const float (*)[2])pts, k, w, rgb, alpha, seed);
+            k = 0;
+        }
+        pts[k][0] = o[0]; pts[k][1] = o[1]; k++;
+    }
+    if (k > 1) polyline(cv, m, (const float (*)[2])pts, k, w, rgb, alpha, seed);
+}
+static void ortho_basis(const float *a, float *u, float *w) {   /* two unit vectors perpendicular to a and to each other */
+    float h[3] = {0, 0, 1}, l;
+    if (fabsf(a[2]) > 0.9f) { h[0] = 1; h[2] = 0; }
+    u[0] = a[1] * h[2] - a[2] * h[1]; u[1] = a[2] * h[0] - a[0] * h[2]; u[2] = a[0] * h[1] - a[1] * h[0];
+    l = sqrtf(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]); u[0] /= l; u[1] /= l; u[2] /= l;
+    w[0] = a[1] * u[2] - a[2] * u[1]; w[1] = a[2] * u[0] - a[0] * u[2]; w[2] = a[0] * u[1] - a[1] * u[0];
+}
+static void draw_item(Canvas *cv, const NetMap *m, const Item *it, int idx) {
+    float lead[3] = {52, 52, 60}, w = (float)cv->s, dirs[181][3], a[3], b[3], u[3], v[3];
+    int i;
+    if (it->kind == K_LINE) { float o[2]; lineVec(it->a[0], it->a[1], a); project(a[0], a[1], a[2], o);
+        disc_px(cv, m->c + o[0] * m->R, m->c - o[1] * m->R, w * 0.0085f, lead, 0.92f); return; }
+    if (it->kind == K_PLANE) { float pts[91][2]; greatCircle(it->a[0], it->a[1], pts); polyline(cv, m, (const float (*)[2])pts, 91, w * 0.0045f, lead, 0.9f, 3 + idx); return; }
+    if (it->kind == K_ARC) {   /* the shorter great-circle arc between two lines (slerp) */
+        float d, om, so;
+        lineVec(it->a[0], it->a[1], a); lineVec(it->a[2], it->a[3], b);
+        d = clampf(a[0] * b[0] + a[1] * b[1] + a[2] * b[2], -1, 1); om = acosf(d); so = sinf(om);
+        for (i = 0; i <= 90; i++) { float t = i / 90.f, ka = so > 1e-5f ? sinf((1 - t) * om) / so : 1 - t, kb = so > 1e-5f ? sinf(t * om) / so : t;
+            dirs[i][0] = a[0] * ka + b[0] * kb; dirs[i][1] = a[1] * ka + b[1] * kb; dirs[i][2] = a[2] * ka + b[2] * kb; }
+        curve(cv, m, dirs, 91, w * 0.0045f, lead, 0.9f, 7 + idx); return;
+    }
+    if (it->kind == K_SMALL) {
+        float c = cosf(it->a[2] * D2R), s = sinf(it->a[2] * D2R);
+        lineVec(it->a[0], it->a[1], a); ortho_basis(a, u, v);
+        for (i = 0; i <= 180; i++) { float t = 2 * PI * i / 180, cu = cosf(t) * s, sv = sinf(t) * s;
+            dirs[i][0] = a[0] * c + u[0] * cu + v[0] * sv; dirs[i][1] = a[1] * c + u[1] * cu + v[1] * sv; dirs[i][2] = a[2] * c + u[2] * cu + v[2] * sv; }
+        curve(cv, m, dirs, 181, w * 0.0035f, lead, 0.85f, 11 + idx); return;
+    }
+}
 static void draw_ink(void) {
     Canvas cv = {inkPx, INKS};
     float red[3] = {200, 40, 40}, lead[3] = {52, 52, 60}, pts[91][2];
     float m = 1 - NETR / (SCREEN / 2), c = INKS / 2.f, R = c * (1 - m), w = (float)INKS;
     NetMap nm = {c, R};
+    int i;
     memset(inkPx, 0, sizeof inkPx);
     seg(&cv, c, c - R * 1.1f, c, c - R * 0.93f, w * 0.004f, red, 0.95f, 1);
-    {   /* the N: three strokes */
-        float base = c - R * 1.13f, hgt = w * 0.036f, hw = w * 0.015f, sw = w * 0.006f;
-        seg(&cv, c - hw, base, c - hw, base - hgt, sw, red, 0.95f, 1);
-        seg(&cv, c - hw, base - hgt, c + hw, base, sw, red, 0.95f, 1);
-        seg(&cv, c + hw, base, c + hw, base - hgt, sw, red, 0.95f, 1);
+    {   /* the N, beside the index line's top */
+        float x0 = c + w * 0.018f, x1 = c + w * 0.042f, yb = c - R * 0.95f, yt = yb - w * 0.034f, sw = w * 0.005f;
+        seg(&cv, x0, yb, x0, yt, sw, red, 0.95f, 1); seg(&cv, x0, yt, x1, yb, sw, red, 0.95f, 1); seg(&cv, x1, yb, x1, yt, sw, red, 0.95f, 1);
     }
-    greatCircle(40, 50, pts);
-    polyline(&cv, &nm, (const float (*)[2])pts, 91, w * 0.0045f, lead, 0.9f, 3);
+    if (!toolMode) {   /* her signature plane */
+        greatCircle(40, 50, pts); polyline(&cv, &nm, (const float (*)[2])pts, 91, w * 0.0045f, lead, 0.9f, 3);
+    }
+    for (i = 0; i < nItems; i++) draw_item(&cv, &nm, &items[i], i);
+    if (toolMode && pendingN) {   /* the first click of a two-click tool: a ring */
+        float a[3], o[2]; int k; lineVec(pend[0], pend[1], a); project(a[0], a[1], a[2], o);
+        for (k = 0; k <= 40; k++) { pts[k][0] = o[0] + 0.03f * cosf(2 * PI * k / 40); pts[k][1] = o[1] + 0.03f * sinf(2 * PI * k / 40); }
+        polyline(&cv, &nm, (const float (*)[2])pts, 41, w * 0.003f, red, 0.9f, 0);
+    }
     inkDirty = 1;
 }
 
@@ -618,6 +691,7 @@ static void draw_piece(const Piece *p, const M4 *w) {
     upload(cbObj, &o, sizeof o);
     ID3D11DeviceContext_Draw(ctx, p->count, p->first);
 }
+static M4 lastBoard, lastVP;   /* the last frame's, for picking */
 static void render(BYTE *outBGRA) {
     FrameCB *f = &frameCB;
     float dist = len(sub(CAM_EYE, CAM_AT)), fov = 2 * atanf(VIEW / 2 / dist);
@@ -634,6 +708,7 @@ static void render(BYTE *outBGRA) {
     int i, y, pass;
     make_targets(); update_ink();
     pose_mats(&pose, &mBoard, &mDisc);
+    lastBoard = mBoard; lastVP = vp;
     m4f(&vp, f->viewProj); m4f(&lvp, f->lightVP);
     f->camPos[0] = CAM_EYE.x; f->camPos[1] = CAM_EYE.y; f->camPos[2] = CAM_EYE.z; f->camPos[3] = look("exposure");
     for (i = 0; i < 2; i++) { float I = look(i ? "rim" : "key"); f->lDir[i][0] = L[i].x; f->lDir[i][1] = L[i].y; f->lDir[i][2] = L[i].z;
@@ -710,27 +785,206 @@ static void save_bmp(const wchar_t *path, const BYTE *pre) {   /* 32-bit bottom-
     fclose(f);
 }
 
+/* ---------------------------------------------------------------- tool mode: picking, input, readout */
+static int framesOwed = 2, submitted, dragTurn, sizeIx = 1;
+static float turnFrom, netFrom, hoverU = 9, hoverV = 9;
+static int hoverX = -1, hoverY = -1, pickX = -1, pickY = -1;
+static wchar_t outPath[MAX_PATH];
+static void frame_into(BYTE *buf);
+static void save_bmp(const wchar_t *path, const BYTE *pre);
+static const int SIZES[3] = {420, 560, 720};
+static void tool_layout(void) {   /* she faces you, upright, and fills the window */
+    FW = FH = SIZES[sizeIx];
+    CAM_EYE = v3(0, 61, 345); CAM_AT = v3(0, 59, 0); VIEW = 128;
+    pose = REST; pose.lean = 0.03f;
+}
+/* the cursor -> where it meets the acetate, in board-local units (x right, y up); 0 if it misses the board's plane */
+static int pick(int mx, int my, float *bx, float *by) {
+    float nx = 2 * (mx + 0.5f) / FW - 1, ny = 1 - 2 * (my + 0.5f) / FH, dist = len(sub(CAM_EYE, CAM_AT)), th = tanf(atanf(VIEW / 2 / dist));
+    V3 z = norm(sub(CAM_EYE, CAM_AT)), x = norm(cross(v3(0, 1, 0), z)), y = cross(z, x);
+    V3 d = norm(add(mulf(z, -1), add(mulf(x, nx * th * FW / FH), mulf(y, ny * th))));
+    M4 nb = inv_t3(lastBoard);
+    V3 p0 = xform(v3(0, 0, SCREENZ + 0.18f), &lastBoard), n = norm(v3(nb.m[2][0], nb.m[2][1], nb.m[2][2]));
+    float dn = dot(d, n), t;
+    V3 hit, rel;
+    if (fabsf(dn) < 1e-6f) return 0;
+    t = dot(sub(p0, CAM_EYE), n) / dn; if (t <= 0) return 0;
+    hit = add(CAM_EYE, mulf(d, t)); rel = sub(hit, v3(lastBoard.m[3][0], lastBoard.m[3][1], lastBoard.m[3][2]));
+    {   /* board-local: project onto the board's axes (its rows), divided by their lengths squared (it may be scaled) */
+        V3 ax = v3(lastBoard.m[0][0], lastBoard.m[0][1], lastBoard.m[0][2]), ay = v3(lastBoard.m[1][0], lastBoard.m[1][1], lastBoard.m[1][2]);
+        *bx = dot(rel, ax) / dot(ax, ax); *by = dot(rel, ay) / dot(ay, ay);
+    }
+    return 1;
+}
+enum { Z_OUT, Z_NET, Z_RIM, Z_BOARD };
+static int zone(int mx, int my, float *u, float *v) {
+    float bx, by, r;
+    if (!pick(mx, my, &bx, &by)) return Z_OUT;
+    *u = bx / NETR; *v = by / NETR; r = sqrtf(*u * *u + *v * *v);
+    if (r <= 1.0f) return Z_NET;
+    if (r <= 1.13f) return Z_RIM;
+    return fabsf(bx) <= BOARD / 2 && fabsf(by) <= BOARD / 2 ? Z_BOARD : Z_OUT;
+}
+static void add_item(int kind, float a0, float a1, float a2, float a3, float a4) {
+    Item *it; if (nItems >= MAXITEMS) return;
+    it = &items[nItems++]; it->kind = kind; it->a[0] = a0; it->a[1] = a1; it->a[2] = a2; it->a[3] = a3; it->a[4] = a4;
+    draw_ink(); framesOwed = 2;
+}
+static void plane_of_two(float t1, float p1, float t2, float p2, float *dd, float *dip) {
+    float a[3], b[3], n[3], tr, pl;
+    lineVec(t1, p1, a); lineVec(t2, p2, b);
+    n[0] = a[1] * b[2] - a[2] * b[1]; n[1] = a[2] * b[0] - a[0] * b[2]; n[2] = a[0] * b[1] - a[1] * b[0];
+    vec_tp(n, &tr, &pl); *dd = fmodf(tr + 180, 360); *dip = 90 - pl;   /* the plane whose pole is n */
+}
+static float angle_between(float t1, float p1, float t2, float p2) { float a[3], b[3]; lineVec(t1, p1, a); lineVec(t2, p2, b); return acosf(clampf(a[0] * b[0] + a[1] * b[1] + a[2] * b[2], -1, 1)) / D2R; }
+static void tool_click(float u, float v) {
+    float tr, pl; net_to_tp(u, v, &tr, &pl);
+    switch (tool) {
+    case T_LINE: add_item(K_LINE, tr, pl, 0, 0, 0); break;
+    case T_PLANE_POLE: add_item(K_PLANE, fmodf(tr + 180, 360), 90 - pl, 0, 0, 0); break;
+    default:
+        if (!pendingN) { pendingN = 1; pend[0] = tr; pend[1] = pl; draw_ink(); framesOwed = 2; break; }
+        pendingN = 0;
+        if (tool == T_PLANE_2) { float dd, dip; plane_of_two(pend[0], pend[1], tr, pl, &dd, &dip); add_item(K_PLANE, dd, dip, 0, 0, 0); }
+        else if (tool == T_ARC) add_item(K_ARC, pend[0], pend[1], tr, pl, 0);
+        else add_item(K_SMALL, pend[0], pend[1], angle_between(pend[0], pend[1], tr, pl), 0, 0);
+    }
+}
+static int tool_hit(int x, int y) { float u, v; int z = zone(x, y, &u, &v); return z == Z_NET || z == Z_RIM || dragTurn; }
+static void tool_down(HWND h, int x, int y) {
+    float u, v; int z = zone(x, y, &u, &v);
+    if (GetEnvironmentVariableA("SNLIVE_LOG", NULL, 0)) { FILE *f = fopen("snlive.log", "a"); if (f) { fprintf(f, "down %d,%d zone %d net %.3f,%.3f tool %d\n", x, y, z, u, v, tool); fclose(f); } }
+    if (z == Z_RIM) { dragTurn = 1; turnFrom = atan2f(v, u); netFrom = pose.net; SetCapture(h); }
+    else if (z == Z_NET) tool_click(u, v);
+}
+static void tool_move(int x, int y) {
+    float u, v; int z = zone(x, y, &u, &v);
+    if (dragTurn) { pose.net = netFrom + (atan2f(v, u) - turnFrom); framesOwed = 2; }
+    if (x != hoverX || y != hoverY) { hoverX = x; hoverY = y; if (z == Z_NET) { hoverU = u; hoverV = v; } else hoverU = 9; framesOwed = 2; }
+}
+static void tool_up(void) { if (dragTurn) { dragTurn = 0; ReleaseCapture(); } }
+static int submit(void) {   /* the plot as JSON, to --out (else snlive-plot.json in the working folder) */
+    FILE *f = _wfopen(outPath[0] ? outPath : L"snlive-plot.json", L"w"); int i, first;
+    static const char *KN[4] = {"lines", "planes", "arcs", "small_circles"};
+    if (!f) return 0;
+    fprintf(f, "{\n  \"net\": \"schmidt (equal-area, lower hemisphere)\",\n  \"net_turn_deg\": %.1f", fmodf(-pose.net / D2R + 720, 360));
+    for (int k = 0; k < 4; k++) {
+        fprintf(f, ",\n  \"%s\": [", KN[k]); first = 1;
+        for (i = 0; i < nItems; i++) { const Item *it = &items[i]; if (it->kind != k) continue;
+            fprintf(f, "%s\n    ", first ? "" : ","); first = 0;
+            if (k == K_LINE) fprintf(f, "{\"trend\": %.1f, \"plunge\": %.1f}", it->a[0], it->a[1]);
+            if (k == K_PLANE) fprintf(f, "{\"dip_direction\": %.1f, \"dip\": %.1f}", it->a[0], it->a[1]);
+            if (k == K_ARC) fprintf(f, "{\"from\": {\"trend\": %.1f, \"plunge\": %.1f}, \"to\": {\"trend\": %.1f, \"plunge\": %.1f}, \"angle\": %.1f}", it->a[0], it->a[1], it->a[2], it->a[3], angle_between(it->a[0], it->a[1], it->a[2], it->a[3]));
+            if (k == K_SMALL) fprintf(f, "{\"axis\": {\"trend\": %.1f, \"plunge\": %.1f}, \"half_angle\": %.1f}", it->a[0], it->a[1], it->a[2]);
+        }
+        fprintf(f, "%s]", first ? "" : "\n  ");
+    }
+    fprintf(f, "\n}\n"); fclose(f);
+    {   /* testing: SNLIVE_SHOT=<file.bmp> saves the plot as drawn */
+        wchar_t sp[MAX_PATH];
+        if (GetEnvironmentVariableW(L"SNLIVE_SHOT", sp, MAX_PATH)) { BYTE *px = (BYTE *)calloc((size_t)FW * FH, 4); hoverU = 9; framesOwed = 1; frame_into(px); save_bmp(sp, px); free(px); }
+    }
+    submitted = 1; return 1;
+}
+enum { TOOL_GOING, TOOL_SUBMITTED, TOOL_CLOSED };
+static int tool_menu(HWND h) {
+    HMENU m = CreatePopupMenu(), sz = CreatePopupMenu(); POINT pt; int cmd, i;
+    for (i = 0; i < NTOOLS; i++) { wchar_t lab[96]; _snwprintf(lab, 95, L"&%d  %s", i + 1, TOOL_NAME[i]); lab[95] = 0; AppendMenuW(m, MF_STRING | (tool == i ? MF_CHECKED : 0), 10 + i, lab); }
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING | (nItems ? 0 : MF_GRAYED), 20, L"&Undo\tCtrl+Z");
+    AppendMenuW(m, MF_STRING | (nItems ? 0 : MF_GRAYED), 21, L"C&lear the acetate");
+    AppendMenuW(m, MF_STRING | (pose.net != 0 ? 0 : MF_GRAYED), 22, L"Turn the net back to &north\tN");
+    for (i = 0; i < 3; i++) { wchar_t lab[32]; _snwprintf(lab, 31, L"%s (%d px)", i == 0 ? L"&Small" : i == 1 ? L"&Medium" : L"&Large", SIZES[i]); AppendMenuW(sz, MF_STRING | (sizeIx == i ? MF_CHECKED : 0), 30 + i, lab); }
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)sz, L"Si&ze");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, 40, L"Su&bmit\tEnter");
+    AppendMenuW(m, MF_STRING, 41, L"&Close\tEsc");
+    GetCursorPos(&pt); SetForegroundWindow(h);
+    cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, NULL); DestroyMenu(m);
+    if (cmd >= 10 && cmd < 10 + NTOOLS) { tool = cmd - 10; pendingN = 0; draw_ink(); }
+    else if (cmd == 20 && nItems) { nItems--; draw_ink(); }
+    else if (cmd == 21) { nItems = 0; pendingN = 0; draw_ink(); }
+    else if (cmd == 22) pose.net = 0;
+    else if (cmd >= 30 && cmd < 33) { RECT r; int old = FW; sizeIx = cmd - 30; tool_layout(); GetWindowRect(h, &r);
+        SetWindowPos(h, NULL, r.right - FW, r.bottom - FH, FW, FH, SWP_NOZORDER | SWP_NOACTIVATE); (void)old; }
+    else if (cmd == 40 && submit()) return TOOL_SUBMITTED;
+    else if (cmd == 41) return TOOL_CLOSED;
+    framesOwed = 2;
+    return TOOL_GOING;
+}
+static int tool_key(WPARAM wp) {
+    if (wp == VK_ESCAPE) { if (pendingN) { pendingN = 0; draw_ink(); framesOwed = 2; return TOOL_GOING; } return TOOL_CLOSED; }
+    if (wp == VK_RETURN && submit()) return TOOL_SUBMITTED;
+    if (wp >= '1' && wp < '1' + NTOOLS) { tool = (int)(wp - '1'); pendingN = 0; draw_ink(); }
+    if (wp == 'Z' && (GetKeyState(VK_CONTROL) & 0x8000) && nItems) { nItems--; draw_ink(); }
+    if (wp == 'N') pose.net = 0;
+    framesOwed = 2;
+    return TOOL_GOING;
+}
+/* the readout: a dark pill with white text, bottom-left (as vglive's) */
+static void readout(BYTE *px, const wchar_t *txt) {
+    enum { TW = 640, TH = 60 };
+    static BYTE *tb; static HDC tdc; static HFONT font;
+    RECT r = {0, 0, TW, TH}; const wchar_t *ln[3]; int x, y, pw = 0, lines = 0, lh = 17, ph, oy, i, ox = 10;
+    if (!tdc) { BITMAPINFO bi = {0}; HBITMAP b;
+        bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = TW; bi.bmiHeader.biHeight = -TH; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+        tdc = CreateCompatibleDC(NULL); b = CreateDIBSection(tdc, &bi, DIB_RGB_COLORS, (void **)&tb, NULL, 0); SelectObject(tdc, b);
+        font = CreateFontW(-14, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI"); }
+    for (ln[lines++] = txt; lines < 3 && (ln[lines] = wcschr(ln[lines - 1], L'\n')) != NULL; lines++) ln[lines]++;
+    ph = lines * lh + 8; oy = FH - ph - 10;
+    SelectObject(tdc, font); FillRect(tdc, &r, (HBRUSH)GetStockObject(BLACK_BRUSH)); SetTextColor(tdc, RGB(255, 255, 255)); SetBkMode(tdc, TRANSPARENT);
+    for (i = 0; i < lines; i++) { const wchar_t *e = wcschr(ln[i], L'\n'); int n = e ? (int)(e - ln[i]) : (int)wcslen(ln[i]); SIZE ext;
+        GetTextExtentPoint32W(tdc, ln[i], n, &ext); TextOutW(tdc, 11, 4 + i * lh, ln[i], n); if (ext.cx + 22 > pw) pw = ext.cx + 22; }
+    GdiFlush();
+    if (pw > FW - ox - 10) pw = FW - ox - 10;
+    for (y = 0; y < ph; y++) for (x = 0; x < pw; x++) {
+        BYTE *d = px + ((size_t)(oy + y) * FW + ox + x) * 4, *t = tb + (y * TW + x) * 4;
+        float cxr = x < 11 ? 11.f - x : x > pw - 12 ? x - (pw - 12.f) : 0, cyr = y < 11 ? 11.f - y : y > ph - 12 ? y - (ph - 12.f) : 0;
+        float edge = 1 - clampf(sqrtf(cxr * cxr + cyr * cyr) - 10, 0, 1), bg = 0.6f * edge, ta = t[1] / 255.f * edge, a = ta + bg * (1 - ta), c = 255 * ta;
+        d[0] = (BYTE)(c + d[0] * (1 - a)); d[1] = (BYTE)(c + d[1] * (1 - a)); d[2] = (BYTE)(c + d[2] * (1 - a)); d[3] = (BYTE)(255 * a + d[3] * (1 - a));
+    }
+}
+static void frame_into(BYTE *buf) {
+    render(buf);
+    if (toolMode) {
+        wchar_t txt[200], at[80] = L"";
+        if (hoverU < 5) { float tr, pl; net_to_tp(hoverU, hoverV, &tr, &pl);
+            if (tool == T_PLANE_POLE) _snwprintf(at, 79, L"pole %03.0f/%02.0f → plane %03.0f/%02.0f", tr, pl, fmodf(tr + 180, 360), 90 - pl);
+            else _snwprintf(at, 79, L"%03.0f/%02.0f", tr, pl); at[79] = 0; }
+        else if (dragTurn) _snwprintf(at, 79, L"net turned %.0f°", fmodf(-pose.net / D2R + 720, 360));
+        _snwprintf(txt, 199, L"%s%s%s\n%d plotted · right-click for tools · Enter submits", TOOL_NAME[tool], at[0] ? L"  ·  " : L"", at, nItems); txt[199] = 0;
+        readout(buf, txt);
+    }
+}
+
 #ifndef SN_EMBED
-static HWND hwnd; static HDC memdc; static HBITMAP dib; static BYTE *dibBits; static int framesOwed = 2;
+static HWND hwnd; static HDC memdc; static HBITMAP dib; static BYTE *dibBits;
 static void present(void) {
     POINT src = {0, 0}; SIZE sz = {FW, FH}; BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
     if (framesOwed <= 0) return;   /* nothing changed: no frame */
     framesOwed--;
-    render(dibBits);
+    frame_into(dibBits);
     UpdateLayeredWindow(hwnd, NULL, NULL, &sz, memdc, &src, 0, &bf, ULW_ALPHA);
 }
 static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_TIMER: present(); return 0;
-    case WM_NCHITTEST: { LRESULT r = DefWindowProcW(h, msg, wp, lp); return r == HTCLIENT ? HTCAPTION : r; }
-    case WM_NCRBUTTONUP: case WM_RBUTTONUP: {
-        HMENU m = CreatePopupMenu(); POINT pt; int cmd;
-        AppendMenuW(m, MF_STRING, 1, L"&Close");
-        GetCursorPos(&pt); SetForegroundWindow(h);
-        cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, NULL); DestroyMenu(m);
-        if (cmd == 1) DestroyWindow(h);
-        return 0; }
-    case WM_KEYDOWN: if (wp == VK_ESCAPE) DestroyWindow(h); return 0;
+    case WM_NCHITTEST: {   /* tool mode: the net and its rim are hers; the rest of the board drags the window */
+        LRESULT r = DefWindowProcW(h, msg, wp, lp);
+        if (r == HTCLIENT && toolMode) { POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ScreenToClient(h, &pt); if (tool_hit(pt.x, pt.y)) return HTCLIENT; }
+        return r == HTCLIENT ? HTCAPTION : r; }
+    case WM_SETCURSOR: if (toolMode && LOWORD(lp) == HTCLIENT) { SetCursor(LoadCursor(NULL, dragTurn ? IDC_SIZEALL : IDC_CROSS)); return TRUE; } break;
+    case WM_LBUTTONDOWN: if (toolMode) tool_down(h, GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0;
+    case WM_MOUSEMOVE: if (toolMode) { TRACKMOUSEEVENT te = {sizeof te, TME_LEAVE, h, 0}; TrackMouseEvent(&te); tool_move(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); } return 0;
+    case WM_MOUSELEAVE: hoverU = 9; framesOwed = 2; return 0;
+    case WM_LBUTTONUP: tool_up(); return 0;
+    case WM_NCRBUTTONUP: case WM_RBUTTONUP:
+        if (toolMode) { if (tool_menu(h) != TOOL_GOING) DestroyWindow(h); return 0; }
+        {   HMENU m = CreatePopupMenu(); POINT pt; int cmd;
+            AppendMenuW(m, MF_STRING, 1, L"&Close"); GetCursorPos(&pt); SetForegroundWindow(h);
+            cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, NULL); DestroyMenu(m);
+            if (cmd == 1) DestroyWindow(h); return 0; }
+    case WM_KEYDOWN: if (toolMode ? tool_key(wp) != TOOL_GOING : wp == VK_ESCAPE) DestroyWindow(h); return 0;
     case WM_DESTROY: PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);
@@ -743,6 +997,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show) {
         if (!wcscmp(argv[i], L"--shot") && i + 1 < argc) shot = argv[++i];
         else if (!wcscmp(argv[i], L"--env") && i + 1 < argc) GetFullPathNameW(argv[++i], MAX_PATH, envPath, NULL);
         else if (!wcscmp(argv[i], L"--set")) continue;
+        else if (!wcscmp(argv[i], L"--tool")) toolMode = 1;
+        else if (!wcscmp(argv[i], L"--pick") && i + 1 < argc) { char a[64]; WideCharToMultiByte(CP_UTF8, 0, argv[++i], -1, a, 64, NULL, NULL); sscanf(a, "%d,%d", &pickX, &pickY); }
+        else if (!wcscmp(argv[i], L"--out") && i + 1 < argc) GetFullPathNameW(argv[++i], MAX_PATH, outPath, NULL);
         else if (!wcscmp(argv[i], L"--eye") && i + 1 < argc) { char a[128]; WideCharToMultiByte(CP_UTF8, 0, argv[++i], -1, a, 128, NULL, NULL); sscanf(a, "%f,%f,%f", &CAM_EYE.x, &CAM_EYE.y, &CAM_EYE.z); }
         else if (!wcscmp(argv[i], L"--at") && i + 1 < argc) { char a[128]; WideCharToMultiByte(CP_UTF8, 0, argv[++i], -1, a, 128, NULL, NULL); sscanf(a, "%f,%f,%f,%f", &CAM_AT.x, &CAM_AT.y, &CAM_AT.z, &VIEW); }
         else if (!wcscmp(argv[i], L"--pose") && i + 1 < argc) { char a[256]; WideCharToMultiByte(CP_UTF8, 0, argv[++i], -1, a, 256, NULL, NULL);
@@ -750,8 +1007,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show) {
         else if (wcschr(argv[i], L'=')) { char kv[128]; WideCharToMultiByte(CP_UTF8, 0, argv[i], -1, kv, 128, NULL, NULL); look_set(kv); }
     }
     SetProcessDPIAware();
+    if (toolMode) tool_layout();
     init_d3d();
-    if (shot) { BYTE *px = (BYTE *)calloc((size_t)FW * FH, 4); render(px); save_bmp(shot, px); free(px); return 0; }
+    if (toolMode) draw_ink(), inkDirty = 1;
+    if (shot) { BYTE *px = (BYTE *)calloc((size_t)FW * FH, 4); frame_into(px); save_bmp(shot, px); free(px);
+        if (pickX >= 0) {   /* --pick x,y: where that pixel lands (for checking the picking) */
+            float u = 9, v = 9, bx = 0, by = 0; int z = zone(pickX, pickY, &u, &v), ok = pick(pickX, pickY, &bx, &by); FILE *f = fopen("pick.txt", "w");
+            if (f) { fprintf(f, "pixel %d,%d -> hit %d board %.2f,%.2f net %.3f,%.3f zone %d\n", pickX, pickY, ok, bx, by, u, v, z); fclose(f); } }
+        return 0; }
     {
         WNDCLASSW wc = {0}; BITMAPINFO bi = {0}; RECT work; HDC screen = GetDC(NULL); MSG msg;
         wc.lpfnWndProc = wndproc; wc.hInstance = inst; wc.lpszClassName = L"SnLive"; wc.hCursor = LoadCursor(NULL, IDC_ARROW);
@@ -762,9 +1025,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show) {
         bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = FW; bi.bmiHeader.biHeight = -FH; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
         memdc = CreateCompatibleDC(screen); dib = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, (void **)&dibBits, NULL, 0); SelectObject(memdc, dib);
         ReleaseDC(NULL, screen);
-        present(); ShowWindow(hwnd, SW_SHOWNOACTIVATE); SetTimer(hwnd, 1, 16, NULL);
+        present(); ShowWindow(hwnd, toolMode ? SW_SHOW : SW_SHOWNOACTIVATE); if (toolMode) SetForegroundWindow(hwnd); SetTimer(hwnd, 1, 16, NULL);
         while (GetMessageW(&msg, NULL, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
     }
-    return 0;
+    return toolMode && !submitted ? 1 : 0;   /* tool mode: 0 = submitted, 1 = closed without */
 }
 #endif
