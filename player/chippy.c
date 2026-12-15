@@ -3032,6 +3032,7 @@ static void pipe_command(int slot, const char *line) {
         int i, k = -1;
         if (nm && nm->t == J_STR && nm->str[0]) {
             k = find_char(nm->str);
+            if (k < 0) { chars_discover(); k = find_char(nm->str); }   /* a character built since we started: look again */
             if (!switch_character(k >= 0 ? chars[k].path : nm->str)) err = "no such character (a name from \"characters\", or a manifest .txt path)";
         }
         if (!err) {
