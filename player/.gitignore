@@ -1,0 +1,4 @@
+# builds and converted characters (never commit Microsoft art/sounds)
+out/
+*.obj
+*.exe
