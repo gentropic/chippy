@@ -2766,6 +2766,7 @@ static int fit_write_csv(JV *data, const WCHAR *path) {   /* [[lag, gamma, pairs
 }
 
 static const char *fitError;   /* set when the renderer failed mid-fit */
+static POINT fitPos; static int fitPosPending;   /* where the live window goes, set with its first frame */
 static void fit_end(int submittedOk);
 static void live_resize(void);
 static const char *live_takeover(const Pending *pending);
@@ -2779,7 +2780,8 @@ static void fit_present(void) {
     GetCursorPos(&cur); GetWindowRect(hwnd, &r);
     int drawn;
     if ((fitError = live->frame(fitBits, cur.x - r.left, cur.y - r.top, &drawn)) != NULL) { fit_end(0); return; }   /* the GPU went away: give up this fit */
-    if (drawn) { sz.cx = fitW; sz.cy = fitH; UpdateLayeredWindow(hwnd, NULL, NULL, &sz, fitDC, &src, 0, &bf, ULW_ALPHA); }
+    if (drawn) { sz.cx = fitW; sz.cy = fitH;   /* the first frame also moves and grows the window: no flash of the old picture */
+        UpdateLayeredWindow(hwnd, NULL, fitPosPending ? &fitPos : NULL, &sz, fitDC, &src, 0, &bf, ULW_ALPHA); fitPosPending = 0; }
     if (live->poll) { int d = live->poll(); if (d) fit_end(d == 1); }   /* it finished turning back: now it ends */
 }
 
@@ -2940,7 +2942,7 @@ static const char *live_takeover(const Pending *pending) {
     fit_dib();
     r = fitPrev;
     { int x = r.right - fitW, y = r.bottom - fitH; if (x < 0) x = 0; if (y < 0) y = 0;
-      SetWindowPos(hwnd, NULL, x, y, fitW, fitH, SWP_NOZORDER | SWP_NOACTIVATE); }
+      fitPos.x = x; fitPos.y = y; fitPosPending = 1; }   /* fit_present moves and grows it with the first frame */
     fitLive = 1;
     if (pending) fitPending = *pending; else fitPending.slot = -1;
     fit_present();
@@ -2978,6 +2980,10 @@ static const char *stereonet_start(JV *req, const Pending *pending) {
     n = _snwprintf(cmd, 32767, L"stereonet --out \"%s\"", fitOut);
     k = !size ? 1 : size->t == J_NUM ? (int)size->num : size->t == J_STR ? (!_stricmp(size->str, "small") ? 0 : !_stricmp(size->str, "large") ? 2 : 1) : 1;
     n += _snwprintf(cmd + n, 32767 - n, L" --size %d --scale %d", k < 0 ? 0 : k > 2 ? 2 : k, scale);   /* her current size: the tool grows from it */
+    if (cur >= 0) {   /* the frame she's showing: the turn into the tool starts from it */
+        WCHAR an[64]; MultiByteToWideChar(CP_UTF8, 0, anims[cur].name, -1, an, 64);
+        n += _snwprintf(cmd + n, 32767 - n, L" --from \"%s\" %d", an, fi);
+    }
     for (k = 0; k < 2; k++) {
         JV *arr = k ? planes : lines;
         if (!arr) continue;

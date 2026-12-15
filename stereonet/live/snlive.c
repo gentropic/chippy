@@ -10,6 +10,7 @@
  *   snlive.exe                 a window: drag to move; right-click > Close, or Esc
  *   snlive.exe --shot out.bmp  render one frame (360 x 360, straight alpha) and exit
  *   snlive.exe --set key=2 ... override look parameters (LOOK below)
+ *   snlive.exe --anim Greeting | --idle   her animations, live (sn-anims.bin + sn-ink.pak from bake_anims.py)
  *   snlive.exe --tool [--out plot.json]   tool mode: a pocket stereonet to plot on (click, drag along the net, turn it); Enter writes
  *                              the plot as JSON (exit 0), Esc closes without (exit 1)
  */
@@ -21,6 +22,7 @@
 #include <d3dcompiler.h>
 #include <shellapi.h>
 #include <windowsx.h>
+#include <wincodec.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,6 +33,8 @@
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "d3dcompiler.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "windowscodecs.lib")
+#pragma comment(lib, "ole32.lib")
 
 #define PI 3.14159265358979f
 static int FW = 360, FH = 360;   /* her sprite is 180 x 180; live at 2x */
@@ -439,13 +443,14 @@ static void draw_item(Canvas *cv, const NetMap *m, const Item *it, int idx) {
         curve(cv, m, dirs, 181, w * 0.0035f, lead, 0.85f, 11 + idx); return;
     }
 }
+static void inkShownInvalidate(void);
 static void draw_ink(void) {
     Canvas cv = {inkPx, INKS};
     float red[3] = {200, 40, 40}, lead[3] = {52, 52, 60}, pts[91][2];
     float m = 1 - NETR / (SCREEN / 2), c = INKS / 2.f, R = c * (1 - m), w = (float)INKS;
     NetMap nm = {c, R};
     int i;
-    memset(inkPx, 0, sizeof inkPx);
+    memset(inkPx, 0, sizeof inkPx); inkShownInvalidate();
     seg(&cv, c, c - R * 1.1f, c, c - R * 0.93f, w * 0.004f, red, 0.95f, 1);
     {   /* the N, beside the index line's top */
         float x0 = c + w * 0.018f, x1 = c + w * 0.042f, yb = c - R * 0.95f, yt = yb - w * 0.034f, sw = w * 0.005f;
@@ -462,6 +467,89 @@ static void draw_ink(void) {
         polyline(&cv, &nm, (const float (*)[2])pts, 41, w * 0.003f, red, 0.9f, 0);
     }
     inkDirty = 1;
+}
+
+/* ---------------------------------------------------------------- her animations (bake_anims.py: sn-anims.bin + sn-ink.pak) */
+/* Her Blender export, played live: each unique frame's pose, the ink it shows and its Zzz; each animation's frames (100 ms
+   apart), loop and exit. The pose is interpolated between frames; the ink is the frame's own drawing. */
+typedef struct { float p[9]; unsigned ink, nfx; float fx[3][5]; } SnFrame;   /* p: gs lean roll yaw tx ty tz sq net */
+typedef struct { char name[40]; int n, *f, loopAt, loopTo, loopP, exitAt; } SnAnim;
+static SnFrame *snFrames; static SnAnim snAnims[64]; static int nSnFrames, nSnAnims, snStep = 100;
+static HANDLE inkPak = INVALID_HANDLE_VALUE; static DWORD *inkOff; static int nInkCells, inkShown = -2;
+static IWICImagingFactory *wicF;
+static BYTE *read_all(const wchar_t *path, DWORD *n);
+static int find_data(const wchar_t *name, wchar_t *out) {   /* beside the exe, else the repo's stereonet\live\out */
+    wchar_t *q; GetModuleFileNameW(NULL, out, MAX_PATH); if ((q = wcsrchr(out, L'\\')) != NULL) *q = 0;
+    { wchar_t alt[MAX_PATH], base[MAX_PATH]; wcscpy(base, out);
+      _snwprintf(out, MAX_PATH, L"%s\\%s", base, name); if (GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES) return 1;
+      _snwprintf(alt, MAX_PATH, L"%s\\..\\..\\stereonet\\live\\out\\%s", base, name); GetFullPathNameW(alt, MAX_PATH, out, NULL); }
+    return GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES;
+}
+static int load_anims(void) {   /* once; 0 if the files aren't there (she can still be the tool) */
+    wchar_t path[MAX_PATH]; DWORD n; BYTE *b, *p; unsigned *h; int i;
+    if (snFrames) return 1;
+    if (!find_data(L"sn-anims.bin", path) || !(b = read_all(path, &n)) || memcmp(b, "SNAN", 4)) return 0;
+    h = (unsigned *)(b + 4); snStep = (int)h[1]; nSnFrames = (int)h[2]; nSnAnims = (int)h[3] < 64 ? (int)h[3] : 64; p = b + 24;
+    snFrames = (SnFrame *)malloc(sizeof(SnFrame) * nSnFrames);
+    for (i = 0; i < nSnFrames; i++) { memcpy(snFrames[i].p, p, 36); memcpy(&snFrames[i].ink, p + 36, 4); memcpy(&snFrames[i].nfx, p + 40, 4); memcpy(snFrames[i].fx, p + 44, 60); p += 104; }
+    for (i = 0; i < nSnAnims; i++) {
+        SnAnim *a = &snAnims[i]; int len = *p++, k;
+        memcpy(a->name, p, len < 39 ? len : 39); a->name[len < 39 ? len : 39] = 0; p += len;
+        memcpy(&a->n, p, 4); p += 4; a->f = (int *)malloc(sizeof(int) * (a->n ? a->n : 1));
+        for (k = 0; k < a->n; k++) { memcpy(&a->f[k], p, 4); p += 4; }
+        memcpy(&a->loopAt, p, 4); memcpy(&a->loopTo, p + 4, 4); memcpy(&a->loopP, p + 8, 4); memcpy(&a->exitAt, p + 12, 4); p += 16;
+    }
+    free(b);
+    if (find_data(L"sn-ink.pak", path) && (inkPak = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE) {
+        unsigned hd[6]; DWORD got;
+        if (ReadFile(inkPak, hd, 24, &got, NULL) && got == 24 && !memcmp(hd, "SPAK", 4)) {
+            nInkCells = (int)hd[5]; inkOff = (DWORD *)malloc(sizeof(DWORD) * (nInkCells + 1));
+            ReadFile(inkPak, inkOff, sizeof(DWORD) * (nInkCells + 1), &got, NULL);
+        }
+    }
+    if (!wicF) { CoInitializeEx(NULL, COINIT_APARTMENTTHREADED); CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void **)&wicF); }
+    return 1;
+}
+static void inkShownInvalidate(void) { inkShown = -2; }
+static int find_sn_anim(const char *name) { int i; for (i = 0; i < nSnAnims; i++) if (!_stricmp(snAnims[i].name, name)) return i; return -1; }
+static void show_ink_cell(int idx) {   /* one of her baked ink drawings onto the acetate (1024 px PNG, straight alpha) */
+    static BYTE *buf; static DWORD bufLen;
+    DWORD len, got; OVERLAPPED ov = {0};
+    IWICStream *st = NULL; IWICBitmapDecoder *dec = NULL; IWICBitmapFrameDecode *fr = NULL; IWICFormatConverter *cv = NULL; UINT w = 0, hh = 0;
+    if (idx == inkShown || idx < 0 || idx >= nInkCells || !wicF) return;
+    len = inkOff[idx + 1] - inkOff[idx];
+    if (len > bufLen) { free(buf); buf = (BYTE *)malloc(len); bufLen = len; }
+    ov.Offset = inkOff[idx];
+    if (!ReadFile(inkPak, buf, len, &got, &ov) || got != len) return;
+    if (SUCCEEDED(IWICImagingFactory_CreateStream(wicF, &st)) && SUCCEEDED(IWICStream_InitializeFromMemory(st, buf, len))
+        && SUCCEEDED(IWICImagingFactory_CreateDecoderFromStream(wicF, (IStream *)st, NULL, WICDecodeMetadataCacheOnDemand, &dec))
+        && SUCCEEDED(IWICBitmapDecoder_GetFrame(dec, 0, &fr)) && SUCCEEDED(IWICBitmapFrameDecode_GetSize(fr, &w, &hh)) && w == INKS && hh == INKS
+        && SUCCEEDED(IWICImagingFactory_CreateFormatConverter(wicF, &cv))
+        && SUCCEEDED(IWICFormatConverter_Initialize(cv, (IWICBitmapSource *)fr, &GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, NULL, 0.0, WICBitmapPaletteTypeCustom))
+        && SUCCEEDED(IWICFormatConverter_CopyPixels(cv, NULL, INKS * 4, INKS * INKS * 4, inkPx))) { inkShown = idx; inkDirty = 1; }
+    if (cv) IWICFormatConverter_Release(cv); if (fr) IWICBitmapFrameDecode_Release(fr); if (dec) IWICBitmapDecoder_Release(dec); if (st) IWICStream_Release(st);
+}
+static void pose_of_frame(int fidx, Pose *q) { const float *p = snFrames[fidx].p; q->gs = p[0]; q->lean = p[1]; q->roll = p[2]; q->yaw = p[3]; q->tx = p[4]; q->ty = p[5]; q->tz = p[6]; q->sq = p[7]; q->net = p[8]; }
+/* playing: an animation and the time into it; smooth between its 100 ms frames; its loop is taken at random as the player does */
+static int playA = -1; static float playMs; static int playFx;   /* playFx: the current frame (its Zzz) */
+static void play_pose(Pose *q) {
+    SnAnim *a = &snAnims[playA]; float fpos = playMs / snStep; int f0 = (int)fpos, f1; float t = fpos - f0; Pose p0, p1;
+    if (f0 >= a->n - 1) { f0 = a->n - 1; t = 0; }
+    f1 = f0 + 1 < a->n ? f0 + 1 : f0;
+    pose_of_frame(a->f[f0], &p0); pose_of_frame(a->f[f1], &p1);
+    q->gs = p0.gs + (p1.gs - p0.gs) * t; q->lean = p0.lean + (p1.lean - p0.lean) * t; q->roll = p0.roll + (p1.roll - p0.roll) * t;
+    q->yaw = p0.yaw + (p1.yaw - p0.yaw) * t; q->tx = p0.tx + (p1.tx - p0.tx) * t; q->ty = p0.ty + (p1.ty - p0.ty) * t; q->tz = p0.tz + (p1.tz - p0.tz) * t;
+    q->sq = p0.sq + (p1.sq - p0.sq) * t; q->net = fabsf(p1.net - p0.net) > PI ? p0.net : p0.net + (p1.net - p0.net) * t;   /* a spin's wrap-around: no lerp */
+    if (fabsf(p1.yaw - p0.yaw) > PI) q->yaw = p0.yaw;
+    show_ink_cell((int)snFrames[a->f[f0]].ink); playFx = a->f[f0];
+}
+static int play_step(float dtMs) {   /* 1 while it plays, 0 when it's done */
+    SnAnim *a; int before, after;
+    if (playA < 0) return 0;
+    a = &snAnims[playA]; before = (int)(playMs / snStep); playMs += dtMs; after = (int)(playMs / snStep);
+    if (a->loopAt >= 0 && before < a->loopAt && after >= a->loopAt && rand() % 100 < a->loopP) playMs = (float)(a->loopTo * snStep) + (playMs - a->loopAt * snStep);
+    if (playMs >= (a->n - 1) * snStep) { playMs = (float)((a->n - 1) * snStep); return 0; }
+    return 1;
 }
 
 /* ---------------------------------------------------------------- her geometry (page units, board-local unless said) */
@@ -828,6 +916,7 @@ static void set_sizes(void) { static const float K[3] = {2.4f, 3.2f, 4.0f}; int 
 /* the turn into tool mode: k = 0 is her sprite (angle B, at her sprite's size, in the window's bottom-right corner, where
    the sprite was), k = 1 is the tool (she faces you, upright, and fills the window); eased, about half a second */
 static int animDir, closing; static DWORD animLast;
+static Pose fromPose = {0.2f, 0, 0, 0, 0, 0, 0, 1, 0}; static int fromInk = -1, inkSrc = -1; static float toolNet;   /* the turn's start (her sprite's frame) and the tool's own net turn */
 static void tool_view(float k) {
     float S = 180 * uiScale, e = k * k * (3 - 2 * k);
     V3 eyeB = v3(190, 150, 290), atB = v3(0, 66, 0), z = norm(sub(eyeB, atB)), x = norm(cross(v3(0, 1, 0), z)), y = cross(z, x);
@@ -835,15 +924,24 @@ static void tool_view(float k) {
     V3 shift = add(mulf(x, -dx * upp), mulf(y, dy * upp)), eye0 = add(eyeB, shift), at0 = add(atB, shift), eye1 = v3(0, 61, 345), at1 = v3(0, 59, 0);
     CAM_EYE = add(eye0, mulf(sub(eye1, eye0), e)); CAM_AT = add(at0, mulf(sub(at1, at0), e));
     VIEW = expf(logf(viewS) + (logf(128) - logf(viewS)) * e);   /* zoom evenly */
-    pose.lean = REST.lean + (0.03f - REST.lean) * e;
+    {   /* her pose: from the sprite's frame to the tool's (upright, the net where the tool has it) */
+        Pose a = fromPose, b = REST; b.lean = 0.03f; b.net = toolNet;
+        pose.gs = a.gs + (b.gs - a.gs) * e; pose.lean = a.lean + (b.lean - a.lean) * e; pose.roll = a.roll + (b.roll - a.roll) * e;
+        pose.yaw = a.yaw + (b.yaw - a.yaw) * e; pose.tx = a.tx + (b.tx - a.tx) * e; pose.ty = a.ty + (b.ty - a.ty) * e; pose.tz = a.tz + (b.tz - a.tz) * e;
+        pose.sq = a.sq + (b.sq - a.sq) * e; pose.net = a.net + (b.net - a.net) * e;
+    }
+    {   /* the ink: her frame's drawing for the first half of the turn, then the tool's */
+        int want = e < 0.5f && fromInk >= 0;
+        if (want != inkSrc) { inkSrc = want; if (want) { inkShown = -2; show_ink_cell(fromInk); } else draw_ink(); }
+    }
 }
 static void tool_layout(void) {
-    float net = pose.net;
     set_sizes(); FW = FH = SIZES[sizeIx];
-    pose = REST; pose.net = net;
+    if (animT >= 1 && !animDir) toolNet = pose.net;
     tool_view(animT);
 }
 static void anim_step(void) {   /* advance the turn; it asks for frames until it's done */
+    if (!animDir && animT >= 1) { toolNet = pose.net; return; }
     DWORD now = GetTickCount(); float dt = animLast ? (now - animLast) / 450.f : 0;
     animLast = now;
     if (!animDir) return;
@@ -1086,8 +1184,38 @@ static void readout(BYTE *px, const wchar_t *txt) {
         d[0] = (BYTE)(c + d[0] * (1 - a)); d[1] = (BYTE)(c + d[1] * (1 - a)); d[2] = (BYTE)(c + d[2] * (1 - a)); d[3] = (BYTE)(255 * a + d[3] * (1 - a));
     }
 }
+/* the Zzz (IdleSnooze): the frame's 2D effects, drawn over the render (like the sprites' pack.py) */
+static void draw_z(BYTE *px, float x, float y, float sizePx, float a) {
+    enum { ZS = 96 };
+    static BYTE *zb; static HDC zdc; static HFONT zf; static int zfs;
+    int fs = (int)(sizePx * 1.6f), xx, yy;
+    if (fs < 6 || a <= 0.02f) return; if (fs > ZS - 4) fs = ZS - 4;
+    if (!zdc) { BITMAPINFO bi = {0}; HBITMAP b; bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = ZS; bi.bmiHeader.biHeight = -ZS; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+        zdc = CreateCompatibleDC(NULL); b = CreateDIBSection(zdc, &bi, DIB_RGB_COLORS, (void **)&zb, NULL, 0); SelectObject(zdc, b); }
+    if (fs != zfs) { if (zf) DeleteObject(zf); zf = CreateFontW(-fs, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Arial"); zfs = fs; }
+    { RECT r = {0, 0, ZS, ZS}; FillRect(zdc, &r, (HBRUSH)GetStockObject(BLACK_BRUSH)); }
+    SelectObject(zdc, zf); SetTextColor(zdc, RGB(255, 255, 255)); SetBkMode(zdc, TRANSPARENT); SetTextAlign(zdc, TA_CENTER | TA_BASELINE);
+    TextOutW(zdc, ZS / 2, ZS / 2 + fs / 3, L"Z", 1); GdiFlush();
+    for (yy = 0; yy < ZS; yy++) for (xx = 0; xx < ZS; xx++) {
+        int X = (int)x - ZS / 2 + xx, Y = (int)y - ZS / 2 + yy; float cov; BYTE *d;
+        if (X < 0 || Y < 0 || X >= FW || Y >= FH) continue;
+        cov = zb[(yy * ZS + xx) * 4 + 1] / 255.f * a; if (cov <= 0) continue;
+        d = px + ((size_t)Y * FW + X) * 4;
+        d[0] = (BYTE)(120 * cov + d[0] * (1 - cov)); d[1] = (BYTE)(86 * cov + d[1] * (1 - cov)); d[2] = (BYTE)(80 * cov + d[2] * (1 - cov)); d[3] = (BYTE)(255 * cov + d[3] * (1 - cov));
+    }
+}
 static void frame_into(BYTE *buf) {
     render(buf);
+    if (!toolMode && playA >= 0 && playFx >= 0 && snFrames[playFx].nfx) {
+        unsigned k;
+        for (k = 0; k < snFrames[playFx].nfx; k++) {   /* world point -> clip -> pixels; its size by the distance */
+            const float *e = snFrames[playFx].fx[k]; V3 w = v3(e[0], e[1], e[2]); const M4 *m = &lastVP;
+            float cx = w.x * m->m[0][0] + w.y * m->m[1][0] + w.z * m->m[2][0] + m->m[3][0], cy = w.x * m->m[0][1] + w.y * m->m[1][1] + w.z * m->m[2][1] + m->m[3][1];
+            float cw = w.x * m->m[0][3] + w.y * m->m[1][3] + w.z * m->m[2][3] + m->m[3][3];
+            if (cw <= 0) continue;
+            draw_z(buf, (cx / cw * 0.5f + 0.5f) * FW, (0.5f - cy / cw * 0.5f) * FH, e[3] * FH / VIEW, e[4]);
+        }
+    }
     if (toolMode && animT >= 1 && !animDir) {
         wchar_t txt[260], at[120] = L"";
         float turn = fmodf(-pose.net / D2R + 720, 360);
@@ -1110,14 +1238,18 @@ static int d3dUp;
 const char *sn_begin(HWND h, int argc, wchar_t **argv) {   /* NULL, or what's wrong; options: --out file, --line t,p, --plane dd,dip, --size 0-2 */
     jmp_buf jb; int i;
     (void)h;
-    nItems = 0; pendingN = 0; liveOn = 0; pressed = tracing = 0; outPath[0] = 0; submitted = 0; dragTurn = 0; hoverU = 9;
+    nItems = 0; pendingN = 0; liveOn = 0; pressed = tracing = 0; outPath[0] = 0; fromPose = REST; fromInk = -1; submitted = 0; dragTurn = 0; hoverU = 9;
     for (i = 0; i < argc; i++) {
         if (!wcscmp(argv[i], L"--out") && i + 1 < argc) GetFullPathNameW(argv[++i], MAX_PATH, outPath, NULL);
         else if (!wcscmp(argv[i], L"--size") && i + 1 < argc) { int k = _wtoi(argv[++i]); sizeIx = k < 0 ? 0 : k > 2 ? 2 : k; }
+        else if (!wcscmp(argv[i], L"--from") && i + 2 < argc) { char nm[64]; int a, fi = _wtoi(argv[i + 2]);   /* the turn starts from her sprite's frame */
+            WideCharToMultiByte(CP_UTF8, 0, argv[i + 1], -1, nm, 64, NULL, NULL); i += 2;
+            if (load_anims() && (a = find_sn_anim(nm)) >= 0 && snAnims[a].n) { int f = snAnims[a].f[fi < 0 ? 0 : fi >= snAnims[a].n ? snAnims[a].n - 1 : fi];
+                pose_of_frame(f, &fromPose); fromInk = (int)snFrames[f].ink; } }
         else if (!wcscmp(argv[i], L"--scale") && i + 1 < argc) { float k = (float)_wtof(argv[++i]); uiScale = k < 0.5f ? 0.5f : k > 4 ? 4 : k; }
         else if (data_arg(argv, i, argc)) i++;
     }
-    toolMode = 1; animT = 0; animDir = 1; animLast = 0; closing = 0; pose.net = 0; tool_layout();
+    toolMode = 1; animT = 0; animDir = 1; animLast = 0; closing = 0; toolNet = 0; inkSrc = -1; tool_layout();
     snJump = &jb;
     if (setjmp(jb)) { snJump = NULL; d3dUp = 0; dev = NULL; ctx = NULL; rtW = rtH = 0; toolMode = 0; return snErr; }
     if (!d3dUp) { init_d3d(); d3dUp = 1; }
@@ -1146,7 +1278,10 @@ void sn_move(int x, int y) { tool_move(x, y); }
 void sn_up(void) { tool_up(); }
 static int closing_turn(int r) {   /* submitted or closed: turn back into her sprite first; sn_poll reports it after */
     if (r == TOOL_GOING) return r;
-    closing = r; animDir = -1; animLast = 0; framesOwed = 2;
+    closing = r; animDir = -1; animLast = 0; framesOwed = 2; toolNet = pose.net;
+    if (load_anims()) { int a = find_sn_anim("RestPose"); if (a >= 0 && snAnims[a].n) { pose_of_frame(snAnims[a].f[0], &fromPose); fromInk = (int)snFrames[snAnims[a].f[0]].ink; } }
+    else { fromPose = REST; fromInk = -1; }
+    inkSrc = -1;
     return TOOL_GOING;
 }
 int sn_menu(HWND h) { return closing ? TOOL_GOING : closing_turn(tool_menu(h)); }
@@ -1156,9 +1291,22 @@ void sn_wheel(int delta, int shift) { sn_wheel_(delta, shift); }
 void sn_end(void) { toolMode = 0; dragTurn = 0; pressed = tracing = 0; liveOn = 0; }
 #else
 static HWND hwnd; static HDC memdc; static HBITMAP dib; static BYTE *dibBits;
+static int playMode;  /* standalone: 1 --anim (that one, on a loop), 2 --idle (her idles at random) */
+static int playWant = -1; static DWORD playLast, playWaitUntil; static float shotMs;
+static const char *IDLES[] = {"Idle1_1", "IdleSideToSide", "IdleEyeBrowRaise", "IdleHeadScratch", "IdleFingerTap", "IdleSpin", "IdleSnooze", NULL};
+static void play_pose_or_rest(void) { if (playA >= 0) play_pose(&pose); }
 static void present(void) {
     POINT src = {0, 0}; SIZE sz = {FW, FH}; BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
     trace_poll();
+    if (playMode && !toolMode) {   /* her animations, live */
+        DWORD now = GetTickCount(); float dt = playLast ? (float)(now - playLast) : 0; playLast = now;
+        if (playA >= 0) { if (!play_step(dt)) { playA = -1; playWaitUntil = now + (playMode == 1 ? 700 : 2000 + rand() % 4000); } play_pose_or_rest(); framesOwed = 1; }
+        else if (now >= playWaitUntil) {
+            int a = playMode == 1 ? playWant : -1;
+            if (playMode == 2) { int n = 0; while (IDLES[n]) n++; a = find_sn_anim(IDLES[rand() % n]); }
+            if (a >= 0) { playA = a; playMs = 0; play_pose_or_rest(); framesOwed = 1; }
+        }
+    }
     if (framesOwed <= 0) return;   /* nothing changed: no frame */
     framesOwed--;
     frame_into(dibBits);
@@ -1198,6 +1346,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show) {
         else if (!wcscmp(argv[i], L"--env") && i + 1 < argc) GetFullPathNameW(argv[++i], MAX_PATH, envPath, NULL);
         else if (!wcscmp(argv[i], L"--set")) continue;
         else if (!wcscmp(argv[i], L"--tool")) toolMode = 1;
+        else if (!wcscmp(argv[i], L"--anim") && i + 1 < argc) { char nm[64]; WideCharToMultiByte(CP_UTF8, 0, argv[++i], -1, nm, 64, NULL, NULL);
+            if (!load_anims() || (playWant = find_sn_anim(nm)) < 0) die("--anim: no such animation (or sn-anims.bin missing: run bake_anims.py)"); playMode = 1; }
+        else if (!wcscmp(argv[i], L"--t") && i + 1 < argc) shotMs = (float)_wtof(argv[++i]);
+        else if (!wcscmp(argv[i], L"--idle")) { if (!load_anims()) die("--idle: sn-anims.bin missing (run bake_anims.py)"); playMode = 2; }
         else if (!wcscmp(argv[i], L"--scale") && i + 1 < argc) { float k = (float)_wtof(argv[++i]); uiScale = k < 0.5f ? 0.5f : k > 4 ? 4 : k; }
         else if (!wcscmp(argv[i], L"--pick") && i + 1 < argc) { char a[64]; WideCharToMultiByte(CP_UTF8, 0, argv[++i], -1, a, 64, NULL, NULL); sscanf(a, "%d,%d", &pickX, &pickY); }
         else if (!wcscmp(argv[i], L"--out") && i + 1 < argc) GetFullPathNameW(argv[++i], MAX_PATH, outPath, NULL);
@@ -1212,6 +1364,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show) {
     if (toolMode) tool_layout();
     init_d3d();
     if (toolMode) draw_ink(), inkDirty = 1;
+    else if (load_anims()) { int a = find_sn_anim("RestPose"); if (a >= 0 && snAnims[a].n) { pose_of_frame(snAnims[a].f[0], &pose); show_ink_cell((int)snFrames[snAnims[a].f[0]].ink); } }
+    if (shot && playWant >= 0) { playA = playWant; playMs = shotMs; play_pose(&pose); }   /* --anim X --t ms --shot: that moment */
     if (shot) { BYTE *px = (BYTE *)calloc((size_t)FW * FH, 4); frame_into(px); save_bmp(shot, px); free(px);
         if (pickX >= 0) {   /* --pick x,y: where that pixel lands (for checking the picking) */
             float u = 9, v = 9, bx = 0, by = 0; int z = zone(pickX, pickY, &u, &v), ok = pick(pickX, pickY, &bx, &by); FILE *f = fopen("pick.txt", "w");
