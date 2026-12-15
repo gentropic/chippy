@@ -178,12 +178,13 @@ live with Direct3D 11 (`../stereonet/live/snlive.c`, linked in).
 
 It works like the real thing: you turn the net under the acetate and trace along it.
 
-- **Turning the net is the main control**: the mouse wheel (1° a notch, 10° with Shift), the arrow keys, or drag the rim
-  around it. **N** turns it back to north. The board outside moves the window.
+- **Turning the net is the main control**: **Alt+drag** anywhere on it (as with a finger on the net), the mouse wheel (1° a
+  notch, 10° with Shift), the arrow keys, or drag the rim around it. **N** turns it back to north. The board outside moves
+  the window.
 - **Click**: a point (a line or a pole).
 - **Drag**: trace an arc along the net's great circle through where you pressed, following the printed net in its current
   rotation. **Shift+drag**: along its small circle instead.
-- **Ctrl- or Alt-click**: the net's whole great circle through that point. **Ctrl/Alt+Shift-click**: its whole small circle.
+- **Ctrl-click**: the net's whole great circle through that point. **Ctrl+Shift-click**: its whole small circle.
 - The readout shows the net's turn, and under the cursor the trend/plunge and the great circle you're on (dip direction/
   dip). Ctrl+Z undoes; the menu clears the acetate and sets the size. The size follows hers: 1.3x, 1.6x or 2x her sprite at
   Chippy's current scale. **Enter** submits, **Esc** closes.

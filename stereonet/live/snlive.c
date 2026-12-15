@@ -876,8 +876,9 @@ static void net_gc_plane(const float *d, float *dd, float *dip) {
     net_to_geo(c, g); vec_tp(g, &tr, &pl); *dd = fmodf(tr + 180, 360); *dip = 90 - pl;
 }
 /* A click is a point. A drag past a few pixels traces an arc along the net's great circle through the press point
-   (Shift: its small circle), following the cursor; release keeps it. Ctrl- or Alt-click inks the net's whole great circle
-   through the point (with Shift, its whole small circle). The net turns with the wheel, the arrow keys or its rim. */
+   (Shift: its small circle), following the cursor; release keeps it. Ctrl-click inks the net's whole great circle through
+   the point (with Shift, its whole small circle). The net turns with Alt+drag anywhere on it, the wheel, the arrow keys or
+   its rim. */
 static int pressed, tracing, traceSmall, pressX, pressY;
 static float pressU, pressV, tw[3], tphi0, tphi, tpsi0, tpsi, talpha;
 static void trace_begin(void) {
@@ -920,8 +921,11 @@ static void tool_down(HWND h, int x, int y) {
     if (GetEnvironmentVariableA("SNLIVE_LOG", NULL, 0)) { FILE *f = fopen("snlive.log", "a"); if (f) { fprintf(f, "down %d,%d zone %d net %.3f,%.3f\n", x, y, z, u, v); fclose(f); } }
     if (z == Z_RIM) { dragTurn = 1; turnFrom = atan2f(v, u); netFrom = pose.net; SetCapture(h); }
     else if (z == Z_NET) {
-        int shift = (GetKeyState(VK_SHIFT) & 0x8000) || (mkFlags & MK_SHIFT), whole = (GetKeyState(VK_CONTROL) & 0x8000) || (GetKeyState(VK_MENU) & 0x8000) || (mkFlags & MK_CONTROL);
-        if (whole) {   /* Ctrl/Alt-click: the net's whole great circle through the point (Shift: its whole small circle) */
+        int shift = (GetKeyState(VK_SHIFT) & 0x8000) || (mkFlags & MK_SHIFT), whole = (GetKeyState(VK_CONTROL) & 0x8000) || (mkFlags & MK_CONTROL);
+        if (GetKeyState(VK_MENU) & 0x8000) {   /* Alt+drag: turn the net from wherever you hold it, as with a finger on it */
+            dragTurn = 1; turnFrom = atan2f(v, u); netFrom = pose.net; SetCapture(h); return;
+        }
+        if (whole) {   /* Ctrl-click: the net's whole great circle through the point (Shift: its whole small circle) */
             float tr, pl, d[3], n[3], dd, dip;
             net_to_tp(u, v, &tr, &pl); lineVec(tr, pl, d);
             if (!shift) { net_gc_plane(d, &dd, &dip); add_item(K_PLANE, dd, dip, 0, 0, 0); }
@@ -996,7 +1000,7 @@ static int tool_menu(HWND h) {
     AppendMenuW(m, MF_POPUP, (UINT_PTR)sz, L"Si&ze");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"Click: a point · drag: trace along the net's great circle (Shift: its small circle)");
-    AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"Ctrl/Alt-click: the whole great circle (Shift: the whole small circle) · wheel or arrows: turn the net");
+    AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"Ctrl-click: the whole great circle (Shift: the whole small circle) · Alt+drag, wheel or arrows: turn the net");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, 40, L"Su&bmit\tEnter");
     AppendMenuW(m, MF_STRING, 41, L"&Close\tEsc");
@@ -1056,7 +1060,7 @@ static void frame_into(BYTE *buf) {
         else if (hoverU < 5) { float tr, pl, d[3], dd, dip; net_to_tp(hoverU, hoverV, &tr, &pl); lineVec(tr, pl, d); net_gc_plane(d, &dd, &dip);
             _snwprintf(at, 119, L"%03.0f/%02.0f  \u00b7  on great circle %03.0f/%02.0f", tr, pl, dd, dip); }
         at[119] = 0;
-        _snwprintf(txt, 259, L"%s%snet turned %.0f\u00b0 \u00b7 %d plotted\nclick: point \u00b7 drag: trace \u00b7 Ctrl: whole \u00b7 Shift: small \u00b7 wheel: turn",
+        _snwprintf(txt, 259, L"%s%snet turned %.0f\u00b0 \u00b7 %d plotted\nclick: point \u00b7 drag: trace \u00b7 Ctrl: whole \u00b7 Shift: small \u00b7 Alt+drag: turn",
                    at, at[0] ? L"\n" : L"", turn, nItems); txt[259] = 0;
         readout(buf, txt);
     }
