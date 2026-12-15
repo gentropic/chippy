@@ -2620,8 +2620,21 @@ static void context_menu(int x, int y) {
     AppendMenuA(m, MF_STRING, ID_RANDOM, "Do something! (&Space)");
     if (!_stricmp(charName, "stereonet")) AppendMenuA(m, MF_STRING, ID_STEREONET, "Use me as a &stereonet (plot on me)");
     AppendMenuA(m, MF_SEPARATOR, 0, NULL);
-    for (i = 0; i < nChars; i++)
-        AppendMenuA(cm, MF_STRING | (!_stricmp(chars[i].path, manifestPath) ? MF_CHECKED : 0), ID_CHAR + i, chars[i].name);
+    {   /* our own characters first, then a separator, then the rest (e.g. converted .ACS ones) */
+        static const char *own[] = { "chip", "variogram", "stereonet" };
+        int k, pass, any = 0;
+        for (pass = 0; pass < 2; pass++) {
+            int added = 0;
+            for (i = 0; i < nChars; i++) {
+                int mine = 0;
+                for (k = 0; k < 3; k++) if (!_stricmp(chars[i].name, own[k])) mine = 1;
+                if (mine != (pass == 0)) continue;
+                if (pass == 1 && !added && any) AppendMenuA(cm, MF_SEPARATOR, 0, NULL);
+                AppendMenuA(cm, MF_STRING | (!_stricmp(chars[i].path, manifestPath) ? MF_CHECKED : 0), ID_CHAR + i, chars[i].name);
+                added = 1; any = 1;
+            }
+        }
+    }
     AppendMenuA(cm, MF_SEPARATOR, 0, NULL);
     AppendMenuA(cm, MF_STRING, ID_CHAROPEN, "&Other...");
     AppendMenuA(m, MF_POPUP, (UINT_PTR)cm, "&Character (C)");
