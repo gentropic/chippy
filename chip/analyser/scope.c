@@ -309,7 +309,7 @@ static void render(void) {
         else if (d < U(3.5f)) put(x, y, 0.03f, 0.03f, 0.035f);   /* the bezel's dark, behind the housing's edge */
     }
     /* buttons */
-    if (!hUp) for (i = 0; i < 5; i++) { RECT b = btn[i]; int lit = (i == 0 && hold);
+    if (!hUp) for (i = 0; i < 5; i++) { RECT b = btn[i]; int lit = (i == 0 && hold && !visible);
         for (y = b.top; y < b.bottom; y++) for (x = b.left; x < b.right; x++) {
             float d = rrect_d(x + 0.5f, y + 0.5f, (float)b.left, (float)b.top, (float)b.right, (float)b.bottom, (float)U(4));
             if (d < 0) { float t = (float)(y - b.top) / (b.bottom - b.top), v = 0.36f + 0.16f * (1 - t) + (d > -U(1.5f) ? (t < 0.5f ? 0.12f : -0.12f) : 0);
@@ -333,7 +333,7 @@ static void render(void) {
     text(fHud, RGB(40, 0, 0), cx + 1, cy + rl - U(26) + 1, l1, DT_CENTER); text(fHud, RGB(255, 52, 36), cx, cy + rl - U(26), l1, DT_CENTER);
     if (radius < 1) sprintf(l2, "1 px  \xC3\x97%.0f", zoom); else sprintf(l2, "r%.0f  \xC3\x97%.0f", radius, zoom);
     text(fHud, RGB(40, 0, 0), cx - rl + U(30) + 1, cy - U(16) + 1, l2, DT_LEFT); text(fHud, RGB(255, 52, 36), cx - rl + U(30), cy - U(16), l2, DT_LEFT);
-    if (hold) { text(fHud, RGB(255, 52, 36), cx, cy - rl + U(16), visible ? "HOLD \xC2\xB7 IN SCREENSHOTS" : "HOLD", DT_CENTER); }
+    if (hold && !visible) { text(fHud, RGB(255, 52, 36), cx, cy - rl + U(16), "HOLD", DT_CENTER); }   /* in screenshots: no status, a clean instrument */
     { int x0 = scr.left + U(4), y0 = scr.top + U(2.5f), sw = U(14);
       COLORREF lcd = RGB(190, 232, 214), dim = RGB(110, 160, 145);
       if (page == 0) {   /* two columns on top (chip + notation | hex + RGB), then two full rows */
@@ -396,7 +396,7 @@ static void render(void) {
             int m = U(3), hole = hypotf(x + 0.5f - cx, y + 0.5f - cy) <= rl + m ||   /* a margin round both, so the housing's anti-aliased
                 edges always have the live layer (dark) behind them: no sliver of desktop */
                 (x >= scr.left - m && x < scr.right + m && y >= scr.top - m && y < scr.bottom + m);
-            hs = (pressed >= 0 && in_key(pressed, x, y)) ? hDown : (hold && in_key(0, x, y)) ? hLed : hUp;
+            hs = (pressed >= 0 && in_key(pressed, x, y)) ? hDown : (hold && !visible && in_key(0, x, y)) ? hLed : hUp;
             la = hole ? 1.f : 0.f; ha = hs[o + 3] / 255.f;
             r = hs[o + 2] + (1 - ha) * p[2] * la; g = hs[o + 1] + (1 - ha) * p[1] * la; b = hs[o] + (1 - ha) * p[0] * la; a = ha * 255 + (1 - ha) * la * 255;
             if (hGlass) { float ga = hGlass[o + 3] / 255.f; r = hGlass[o + 2] + (1 - ga) * r; g = hGlass[o + 1] + (1 - ga) * g; b = hGlass[o] + (1 - ga) * b; a = hGlass[o + 3] + (1 - ga) * a; }

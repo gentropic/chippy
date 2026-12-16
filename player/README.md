@@ -225,7 +225,7 @@ capture, so it never reads itself).
 - **Right-click** for the menu: hold, log, copy, the screen page, magnification, submit, close, and **Show in screenshots**
   (S). The scope normally hides itself from screen capture, because its lens reads the screen beneath it and would
   otherwise read itself; that hides it from your screenshots too. The toggle lifts that and freezes the view meanwhile
-  (the lens keeps its last clean reading).
+  (the lens keeps its last clean reading), with no HOLD text or LED, so the screenshot shows a clean instrument.
 - **Enter** submits the log, **Esc** or **×** closes. Chip comes back.
 
 The pipe reply:
