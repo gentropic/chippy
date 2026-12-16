@@ -204,7 +204,10 @@ static void render(void) {
       for (i = gap; i < len; i++) { float a = 0.85f; blend(cx + i, cy, R, G, B, a); blend(cx - i, cy, R, G, B, a); blend(cx, cy + i, R, G, B, a); blend(cx, cy - i, R, G, B, a); }
       for (i = 1; i * U(10) < len; i++) { int t = (i % 5 == 0) ? U(5) : U(2.5f), o = i * U(10), k;
         for (k = -t; k <= t; k++) { blend(cx + o, cy + k, R, G, B, 0.8f); blend(cx - o, cy + k, R, G, B, 0.8f); blend(cx + k, cy + o, R, G, B, 0.8f); blend(cx + k, cy - o, R, G, B, 0.8f); } }
-      { float rr = radius * zoom; if (rr < U(3)) rr = (float)U(3); int n = (int)(rr * 2 * PI), k;
+      if (radius < 1) {   /* a single pixel: its box in the lens */
+        int hz = (int)ceilf(zoom / 2) + 1, k; if (hz < 2) hz = 2;
+        for (k = -hz; k <= hz; k++) { blend(cx + k, cy - hz, R, G, B, 0.95f); blend(cx + k, cy + hz, R, G, B, 0.95f); blend(cx - hz, cy + k, R, G, B, 0.95f); blend(cx + hz, cy + k, R, G, B, 0.95f); }
+      } else { float rr = radius * zoom; int n = (int)(rr * 2 * PI), k;
         for (k = 0; k < n; k++) { float a = (float)k / n * 2 * PI; if ((k / U(4)) % 2) continue; blend(cx + (int)lroundf(cosf(a) * rr), cy + (int)lroundf(sinf(a) * rr), R, G, B, 0.95f); } }
       blend(cx, cy, R, G, B, 1); }
     GdiFlush();
@@ -212,7 +215,7 @@ static void render(void) {
     munsell_text(cur.mH, cur.mV, cur.mC, chip, prec);
     sprintf(l1, "#%02X%02X%02X", cur.rgb[0], cur.rgb[1], cur.rgb[2]);
     text(fHud, RGB(40, 0, 0), cx + 1, cy + rl - U(26) + 1, l1, DT_CENTER); text(fHud, RGB(255, 52, 36), cx, cy + rl - U(26), l1, DT_CENTER);
-    sprintf(l2, "r%.0f  \xC3\x97%.0f", radius, zoom);
+    if (radius < 1) sprintf(l2, "1 px  \xC3\x97%.0f", zoom); else sprintf(l2, "r%.0f  \xC3\x97%.0f", radius, zoom);
     text(fHud, RGB(40, 0, 0), cx - rl + U(30) + 1, cy - U(16) + 1, l2, DT_LEFT); text(fHud, RGB(255, 52, 36), cx - rl + U(30), cy - U(16), l2, DT_LEFT);
     if (hold) { text(fHud, RGB(255, 52, 36), cx, cy - rl + U(16), "HOLD", DT_CENTER); }
     { int x0 = scr.left + U(4), y0 = scr.top + U(3), sw = U(14);
@@ -306,12 +309,14 @@ static void finish(void) {
     DestroyWindow(hwnd);
 }
 
+static float max_radius(void) { return rl / zoom - 1; }   /* the sampled circle never outgrows the lens */
 static void wheel(int delta, int ctrl, int shift) {   /* over the lens or anywhere on the body */
     int up = delta > 0;
     if (ctrl) { zoom *= up ? 1.25f : 0.8f; if (zoom < 1) zoom = 1; if (zoom > 16) zoom = 16; }
     else if (shift) radius += up ? 1 : -1;
-    else { radius *= up ? 1.25f : 0.8f; if (up && radius < 1) radius = 1; }
-    if (radius < 0) radius = 0; if (radius > 128) radius = 128;
+    else if (up) radius = radius < 1 ? 1 : radius * 1.25f;
+    else radius = radius < 1.25f ? 0 : radius * 0.8f;   /* down to a single pixel */
+    if (radius < 0) radius = 0; if (radius > max_radius()) radius = max_radius();
     if (!hold) sample_now(); render();
 }
 static HHOOK mouseHook;

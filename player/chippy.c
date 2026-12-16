@@ -2798,12 +2798,25 @@ static void fit_present(void) {
     if (live->poll) { int d = live->poll(); if (d) fit_end(d == 1); }   /* it finished turning back: now it ends */
 }
 
+
+/* The live window only gets the wheel when it has focus, and Windows often refuses focus to a window raised by a
+ * background request (the pipe). While a live mode is up, a low-level mouse hook takes wheel events over the window. */
+static HHOOK liveWheelHook;
+static LRESULT CALLBACK live_wheel_ll(int code, WPARAM wp, LPARAM lp) {
+    if (code == HC_ACTION && wp == WM_MOUSEWHEEL && fitLive && live && live->wheel) {
+        MSLLHOOKSTRUCT *m = (MSLLHOOKSTRUCT *)lp; RECT r; GetWindowRect(hwnd, &r);
+        if (PtInRect(&r, m->pt)) { live->wheel((short)HIWORD(m->mouseData), GetAsyncKeyState(VK_SHIFT) < 0); return 1; }
+    }
+    return CallNextHookEx(liveWheelHook, code, wp, lp);
+}
+
 static void fit_end(int submittedOk) {   /* back to the character, then the reply */
     Buf r = {0};
     char *json = NULL, *c;
     int fromMenu = fitPending.slot < 0;
     live->end();
     KillTimer(hwnd, T_FITFRAME);
+    if (liveWheelHook) { UnhookWindowsHookEx(liveWheelHook); liveWheelHook = NULL; }
     fitLive = 0;
     if (fitBmp) { DeleteObject(fitBmp); fitBmp = NULL; }
     if (fitDC) { DeleteDC(fitDC); fitDC = NULL; }
@@ -2962,6 +2975,7 @@ static const char *live_takeover(const Pending *pending) {
     if (!fitLive) return NULL;   /* the first frame failed: fit_end has replied already */
     SetForegroundWindow(hwnd);   /* so Enter and Esc reach it */
     SetTimer(hwnd, T_FITFRAME, 16, NULL);
+    if (!liveWheelHook) liveWheelHook = SetWindowsHookExW(WH_MOUSE_LL, live_wheel_ll, GetModuleHandleW(NULL), 0);
     return NULL;
 }
 
