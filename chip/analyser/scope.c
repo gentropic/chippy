@@ -1,0 +1,371 @@
+/* Chip's analyser: the scope. Chip lends his handheld XRF; it becomes a floating instrument you drag over the screen.
+ * A round lens on top shows a magnified, live view of what's beneath it (the window hides itself from screen capture),
+ * with rangefinder marks: a crosshair, ticks, the ring of the sampled area and a red LED readout. Below the lens, a
+ * backlit screen with the values (swatch, hex/RGB, L*a*b*, Munsell + chip notation, names to come) and hardware buttons.
+ *
+ *   scope.exe [--scale 1.0]
+ *   drag the housing to move · scroll over the lens: sampled area · Ctrl+scroll: magnification · arrows: nudge 1 px
+ *   click the lens / Space: log a sample · H: hold · C: copy · M / Tab: screen page · Enter: done (JSON of the logged
+ *   samples to the clipboard) · Esc: close
+ *
+ * Munsell comes from munsell.lut (munsell_lut.py: sRGB -> Munsell through colour-science's renotation inversion,
+ * adapted D65 -> C), trilinear in the Cartesian chroma plane. Build: build.cmd (MSVC). */
+#define WIN32_LEAN_AND_MEAN
+#define _CRT_SECURE_NO_WARNINGS
+#include <windows.h>
+#include <windowsx.h>
+#include <shellapi.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "gdi32.lib")
+
+#define PI 3.14159265f
+#ifndef WDA_EXCLUDEFROMCAPTURE
+#define WDA_EXCLUDEFROMCAPTURE 0x11
+#endif
+
+/* ---------------------------------------------------------------- layout (units; K = pixels per unit) */
+static float K = 1.75f, userScale = 1.0f;
+#define U(v) ((int)lroundf((v) * K))
+static const float RL = 86, BEZ = 11, GAP = 5, PH = 150, SCR_H = 96;   /* lens radius, bezel, neck gap, panel, screen */
+static int W, H, cx, cy, rl, ro, py0;     /* window size, lens centre, radii, panel top (pixels) */
+static RECT scr, btn[5];
+static const char *BTN[5] = { "HOLD", "LOG", "COPY", "MODE", "\xC3\x97" };
+
+static HWND hwnd; static HDC memDC; static HBITMAP dib; static BYTE *px;
+static HDC capDC; static HBITMAP capBmp; static BYTE *cap; static int capN;
+static HFONT fSmall, fBig, fHud, fBtn;
+
+/* ---------------------------------------------------------------- state */
+static float radius = 4, zoom = 4;      /* sampled radius (screen px), magnification */
+static int hold, page;                   /* page 0 values, 1 histogram, 2 vectorscope */
+typedef struct { int x, y; float r; BYTE rgb[3]; float L, a, b, mH, mV, mC; } Sample;
+static Sample cur; static Sample logged[256]; static int nLogged;
+static float histL[32], vsA[512], vsB[512]; static int nVs; static float sdL;
+static float lin8[256];
+static wchar_t shotPath[MAX_PATH];   /* --shot: write one rendered frame (BGRA, premultiplied) and exit */
+
+/* ---------------------------------------------------------------- colour */
+static float s2l(float c) { return c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f); }
+static float l2s(float c) { c = c < 0 ? 0 : c > 1 ? 1 : c; return c <= 0.0031308f ? c * 12.92f : 1.055f * powf(c, 1 / 2.4f) - 0.055f; }
+static float labf(float t) { return t > 0.008856f ? cbrtf(t) : 7.787f * t + 16.f / 116; }
+static void lin_to_lab(float r, float g, float b, float *L, float *A, float *B) {
+    float X = (0.4124f * r + 0.3576f * g + 0.1805f * b) / 0.95047f, Y = 0.2126f * r + 0.7152f * g + 0.0722f * b,
+          Z = (0.0193f * r + 0.1192f * g + 0.9505f * b) / 1.08883f;
+    float fx = labf(X), fy = labf(Y), fz = labf(Z);
+    *L = 116 * fy - 16; *A = 500 * (fx - fy); *B = 200 * (fy - fz);
+}
+
+static float *mlut; static int mN;
+static void load_lut(void) {
+    wchar_t p[MAX_PATH], *q; FILE *f; char hdr[4]; unsigned n;
+    GetModuleFileNameW(NULL, p, MAX_PATH); if ((q = wcsrchr(p, L'\\')) != NULL) q[1] = 0;
+    wcscat(p, L"munsell.lut"); f = _wfopen(p, L"rb");
+    if (!f) { GetModuleFileNameW(NULL, p, MAX_PATH); if ((q = wcsrchr(p, L'\\')) != NULL) q[1] = 0; wcscat(p, L"..\\munsell.lut"); f = _wfopen(p, L"rb"); }
+    if (!f) return;
+    if (fread(hdr, 1, 4, f) == 4 && !memcmp(hdr, "MLUT", 4) && fread(&n, 4, 1, f) == 1 && n >= 2 && n <= 129) {
+        mN = (int)n; mlut = (float *)malloc(sizeof(float) * 3 * n * n * n);
+        if (fread(mlut, sizeof(float) * 3, (size_t)n * n * n, f) != (size_t)n * n * n) { free(mlut); mlut = NULL; mN = 0; }
+    }
+    fclose(f);
+}
+static void munsell(float r, float g, float b, float *H_, float *V, float *C) {   /* r, g, b: sRGB 0..1 */
+    float v[3] = { 0 }, fr, fg, fb; int i, j, k, di, dj, dk, n1;
+    if (!mlut) { *H_ = *V = *C = -1; return; }
+    n1 = mN - 1; fr = r * n1; fg = g * n1; fb = b * n1;
+    i = (int)fr; j = (int)fg; k = (int)fb; if (i >= n1) i = n1 - 1; if (j >= n1) j = n1 - 1; if (k >= n1) k = n1 - 1;
+    fr -= i; fg -= j; fb -= k;
+    for (di = 0; di < 2; di++) for (dj = 0; dj < 2; dj++) for (dk = 0; dk < 2; dk++) {
+        float w = (di ? fr : 1 - fr) * (dj ? fg : 1 - fg) * (dk ? fb : 1 - fb);
+        const float *e = mlut + 3 * (((i + di) * mN + (j + dj)) * mN + (k + dk));
+        v[0] += w * e[0]; v[1] += w * e[1]; v[2] += w * e[2]; }
+    *C = hypotf(v[0], v[1]); *V = v[2];
+    *H_ = atan2f(v[1], v[0]) / (2 * PI) * 100; if (*H_ < 0) *H_ += 100;
+    if (!(*C == *C) || !(*V == *V) || !(*H_ == *H_)) *H_ = *V = *C = -1;   /* NaN: no usable table */
+}
+static const char *FAM[10] = { "R", "YR", "Y", "GY", "G", "BG", "B", "PB", "P", "RP" };
+static void munsell_text(float h, float V, float C, char *chip, char *precise) {   /* chip: the nearest chart chip, as logged */
+    int fam; float st, s2, c2;
+    if (V < 0) { strcpy(chip, "N/A"); precise[0] = 0; return; }
+    if (C < 0.6f) { sprintf(chip, "N %.0f/", V); sprintf(precise, "N %.1f/  (C %.1f)", V, C); return; }
+    fam = ((int)floorf(h / 10) % 10 + 10) % 10; st = h - floorf(h / 10) * 10; if (st < 0.05f) { st = 10; fam = (fam + 9) % 10; }
+    sprintf(precise, "%.1f%s %.1f/%.1f", st, FAM[fam], V, C);
+    s2 = roundf(st / 2.5f) * 2.5f; if (s2 < 1) { s2 = 10; fam = (fam + 9) % 10; }
+    c2 = C < 1.5f ? 1 : roundf(C / 2) * 2;
+    if (s2 == 2.5f || s2 == 7.5f) sprintf(chip, "%.1f%s %.0f/%.0f", s2, FAM[fam], roundf(V), c2);
+    else sprintf(chip, "%.0f%s %.0f/%.0f", s2, FAM[fam], roundf(V), c2);
+}
+
+/* ---------------------------------------------------------------- capture + sample */
+static void sample_now(void) {
+    RECT wr; int sx, sy, need, half, x, y, n = 0; double sr = 0, sg = 0, sb = 0; HDC sdc; float Ls[4096]; int nL = 0;
+    GetWindowRect(hwnd, &wr); sx = wr.left + cx; sy = wr.top + cy;
+    need = (int)ceilf(rl / zoom) * 2 + 4; if (need < (int)(radius * 2 + 4)) need = (int)(radius * 2 + 4);
+    if (need > capN) need = capN;
+    half = need / 2;
+    sdc = GetDC(NULL); BitBlt(capDC, 0, 0, need, need, sdc, sx - half, sy - half, SRCCOPY | CAPTUREBLT); ReleaseDC(NULL, sdc);
+    GdiFlush();
+    memset(histL, 0, sizeof histL); nVs = 0;
+    for (y = -(int)radius; y <= (int)radius; y++) for (x = -(int)radius; x <= (int)radius; x++) {
+        BYTE *p; float L, A, B;
+        if (x * x + y * y > radius * radius + 0.5f) continue;
+        p = cap + 4 * ((half + y) * capN + (half + x));
+        sr += lin8[p[2]]; sg += lin8[p[1]]; sb += lin8[p[0]]; n++;
+        lin_to_lab(lin8[p[2]], lin8[p[1]], lin8[p[0]], &L, &A, &B);
+        if (nL < 4096) Ls[nL++] = L;
+        histL[(int)(L / 100 * 31.99f) & 31] += 1;
+        if (nVs < 512) { vsA[nVs] = A; vsB[nVs] = B; nVs++; }
+    }
+    if (!n) { BYTE *p = cap + 4 * (half * capN + half); sr = lin8[p[2]]; sg = lin8[p[1]]; sb = lin8[p[0]]; n = 1; }
+    sr /= n; sg /= n; sb /= n;
+    cur.x = sx; cur.y = sy; cur.r = radius;
+    cur.rgb[0] = (BYTE)lroundf(l2s((float)sr) * 255); cur.rgb[1] = (BYTE)lroundf(l2s((float)sg) * 255); cur.rgb[2] = (BYTE)lroundf(l2s((float)sb) * 255);
+    lin_to_lab((float)sr, (float)sg, (float)sb, &cur.L, &cur.a, &cur.b);
+    munsell(cur.rgb[0] / 255.f, cur.rgb[1] / 255.f, cur.rgb[2] / 255.f, &cur.mH, &cur.mV, &cur.mC);
+    { double m = 0, v = 0; int i; for (i = 0; i < nL; i++) m += Ls[i]; m /= nL ? nL : 1; for (i = 0; i < nL; i++) v += (Ls[i] - m) * (Ls[i] - m); sdL = nL ? (float)sqrt(v / nL) : 0; }
+}
+
+/* ---------------------------------------------------------------- drawing into the BGRA buffer */
+static void put(int x, int y, float r, float g, float b) {
+    BYTE *p; if (x < 0 || y < 0 || x >= W || y >= H) return; p = px + 4 * (y * W + x);
+    p[0] = (BYTE)(b < 0 ? 0 : b > 1 ? 255 : b * 255); p[1] = (BYTE)(g < 0 ? 0 : g > 1 ? 255 : g * 255); p[2] = (BYTE)(r < 0 ? 0 : r > 1 ? 255 : r * 255);
+}
+static void blend(int x, int y, float r, float g, float b, float a) {
+    BYTE *p; if (x < 0 || y < 0 || x >= W || y >= H || a <= 0) return; if (a > 1) a = 1; p = px + 4 * (y * W + x);
+    p[0] = (BYTE)(p[0] + (b * 255 - p[0]) * a); p[1] = (BYTE)(p[1] + (g * 255 - p[1]) * a); p[2] = (BYTE)(p[2] + (r * 255 - p[2]) * a);
+}
+static float hash2(int x, int y) { unsigned h = (unsigned)x * 374761393u + (unsigned)y * 668265263u; h = (h ^ (h >> 13)) * 1274126177u; return (float)(h & 0xffff) / 65535.f; }
+static float rrect_d(float x, float y, float x0, float y0, float x1, float y1, float rad) {   /* signed distance, <0 inside */
+    float qx = fabsf(x - (x0 + x1) / 2) - ((x1 - x0) / 2 - rad), qy = fabsf(y - (y0 + y1) / 2) - ((y1 - y0) / 2 - rad);
+    float ox = qx > 0 ? qx : 0, oy = qy > 0 ? qy : 0; return hypotf(ox, oy) + (qx > qy ? (qx < 0 ? qx : 0) : (qy < 0 ? qy : 0)) - rad;
+}
+static float shape_d(float x, float y) {   /* the whole instrument: lens housing, neck, panel */
+    float d1 = hypotf(x - cx, y - cy) - ro, d2 = rrect_d(x, y, cx - U(34), cy, cx + U(34), (float)py0 + U(10), (float)U(6)),
+          d3 = rrect_d(x, y, 0.5f, (float)py0, W - 0.5f, H - 0.5f, (float)U(16));
+    float d = d1 < d2 ? d1 : d2; return d < d3 ? d : d3;
+}
+static void steel(int x, int y, float lit, float *r, float *g, float *b) {   /* Chip's forged steel: grey, brushed, warm-cool */
+    float n = hash2(x / 2, y) * 0.06f + hash2(x, y) * 0.03f, v = 0.50f + lit * 0.22f + n;
+    *r = v * 0.98f; *g = v * 1.0f; *b = v * 1.03f;
+}
+
+static void text(HFONT f, COLORREF c, int x, int y, const char *s, UINT align) {
+    wchar_t w[256]; RECT r; MultiByteToWideChar(CP_UTF8, 0, s, -1, w, 256);
+    SelectObject(memDC, f); SetTextColor(memDC, c); SetBkMode(memDC, TRANSPARENT);
+    r.left = x; r.top = y; r.right = x; r.bottom = y;
+    DrawTextW(memDC, w, -1, &r, DT_NOCLIP | DT_SINGLELINE | align);
+}
+
+static void render(void) {
+    int x, y, half = 0, i;
+    char l1[96], l2[96], chip[48], prec[48];
+    float lx = -0.6f, ly = -0.8f;   /* light from the top left */
+    RECT wr; GetWindowRect(hwnd, &wr);
+    half = ((int)ceilf(rl / zoom) * 2 + 4); if (half < (int)(radius * 2 + 4)) half = (int)(radius * 2 + 4); if (half > capN) half = capN; half /= 2;
+    /* body */
+    for (y = 0; y < H; y++) for (x = 0; x < W; x++) {
+        float fx = x + 0.5f, fy = y + 0.5f, d = hypotf(fx - cx, fy - cy), r, g, b;
+        if (d <= rl) {   /* the lens: the magnified screen */
+            int sx = half + (int)floorf((fx - cx) / zoom), sy = half + (int)floorf((fy - cy) / zoom); BYTE *p;
+            if (sx < 0) sx = 0; if (sy < 0) sy = 0; if (sx >= capN) sx = capN - 1; if (sy >= capN) sy = capN - 1;
+            p = cap + 4 * (sy * capN + sx);
+            r = p[2] / 255.f; g = p[1] / 255.f; b = p[0] / 255.f;
+            { float e = d / rl; float v = 1 - 0.35f * e * e * e * e; r *= v; g *= v; b *= v; }   /* a touch of vignette */
+            put(x, y, r, g, b);
+        } else if (d <= ro + 1) {   /* the bezel: forged steel, chamfered in and out */
+            float t = (d - rl) / (ro - rl), nx = (fx - cx) / d, ny = (fy - cy) / d, lit = 0;
+            if (t < 0.28f) lit = -(nx * lx + ny * ly) * 1.2f;        /* inner chamfer faces in */
+            else if (t > 0.72f) lit = (nx * lx + ny * ly) * 1.1f;    /* outer chamfer faces out */
+            else lit = 0.15f;
+            steel(x, y, lit, &r, &g, &b); put(x, y, r, g, b);
+        } else {   /* neck and panel */
+            float edge = -shape_d(fx, fy), lit = edge < U(3) ? (fy < py0 + U(20) ? 0.5f : -0.3f) * (1 - edge / U(3)) : 0;
+            int vinyl = (fx < U(12) || fx > W - U(12)) && fy > py0 + U(8) && fy < H - U(8);
+            if (vinyl) {   /* the blue grip, as on his handle */
+                float n = hash2(x, y) * 0.05f + hash2(x / 3, y / 3) * 0.04f; r = 0.13f + n; g = 0.30f + n; b = 0.62f + n;
+                if (edge < U(2)) { r *= 0.8f; g *= 0.8f; b *= 0.8f; }
+            } else steel(x, y, lit, &r, &g, &b);
+            put(x, y, r, g, b);
+        }
+    }
+    /* the screen: inset, backlit */
+    for (y = scr.top - U(2); y < scr.bottom + U(2); y++) for (x = scr.left - U(2); x < scr.right + U(2); x++) {
+        float d = rrect_d(x + 0.5f, y + 0.5f, (float)scr.left, (float)scr.top, (float)scr.right, (float)scr.bottom, (float)U(4));
+        if (d < -0.5f) { float t = (float)(y - scr.top) / (scr.bottom - scr.top); put(x, y, 0.05f + 0.02f * (1 - t), 0.10f + 0.03f * (1 - t), 0.11f + 0.03f * (1 - t)); }
+        else if (d < U(2)) put(x, y, 0.08f, 0.08f, 0.09f);
+    }
+    /* buttons */
+    for (i = 0; i < 5; i++) { RECT b = btn[i]; int lit = (i == 0 && hold);
+        for (y = b.top; y < b.bottom; y++) for (x = b.left; x < b.right; x++) {
+            float d = rrect_d(x + 0.5f, y + 0.5f, (float)b.left, (float)b.top, (float)b.right, (float)b.bottom, (float)U(4));
+            if (d < 0) { float t = (float)(y - b.top) / (b.bottom - b.top), v = 0.36f + 0.16f * (1 - t) + (d > -U(1.5f) ? (t < 0.5f ? 0.12f : -0.12f) : 0);
+                if (lit) put(x, y, v * 1.7f, v * 1.1f, v * 0.35f); else put(x, y, v, v, v * 1.03f); } } }
+    /* the lens overlay: crosshair, ticks, the sampled ring (red, as a rangefinder's reticle) */
+    { float R = 1.0f, G = 0.16f, B = 0.12f; int gap = U(9), len = rl - U(4);
+      for (i = gap; i < len; i++) { float a = 0.85f; blend(cx + i, cy, R, G, B, a); blend(cx - i, cy, R, G, B, a); blend(cx, cy + i, R, G, B, a); blend(cx, cy - i, R, G, B, a); }
+      for (i = 1; i * U(10) < len; i++) { int t = (i % 5 == 0) ? U(5) : U(2.5f), o = i * U(10), k;
+        for (k = -t; k <= t; k++) { blend(cx + o, cy + k, R, G, B, 0.8f); blend(cx - o, cy + k, R, G, B, 0.8f); blend(cx + k, cy + o, R, G, B, 0.8f); blend(cx + k, cy - o, R, G, B, 0.8f); } }
+      { float rr = radius * zoom; if (rr < U(3)) rr = (float)U(3); int n = (int)(rr * 2 * PI), k;
+        for (k = 0; k < n; k++) { float a = (float)k / n * 2 * PI; if ((k / U(4)) % 2) continue; blend(cx + (int)lroundf(cosf(a) * rr), cy + (int)lroundf(sinf(a) * rr), R, G, B, 0.95f); } }
+      blend(cx, cy, R, G, B, 1); }
+    GdiFlush();
+    /* text: the LED readout in the lens, then the screen */
+    munsell_text(cur.mH, cur.mV, cur.mC, chip, prec);
+    sprintf(l1, "#%02X%02X%02X", cur.rgb[0], cur.rgb[1], cur.rgb[2]);
+    text(fHud, RGB(40, 0, 0), cx + 1, cy + rl - U(40) + 1, l1, DT_CENTER); text(fHud, RGB(255, 52, 36), cx, cy + rl - U(40), l1, DT_CENTER);
+    text(fHud, RGB(40, 0, 0), cx + 1, cy + rl - U(27) + 1, chip, DT_CENTER); text(fHud, RGB(255, 52, 36), cx, cy + rl - U(27), chip, DT_CENTER);
+    if (hold) { text(fHud, RGB(255, 52, 36), cx, cy - rl + U(14), "HOLD", DT_CENTER); }
+    { int x0 = scr.left + U(8), y0 = scr.top + U(7), sw = U(40);
+      COLORREF lcd = RGB(190, 232, 214), dim = RGB(110, 160, 145);
+      if (page == 0) {
+          RECT sq = { x0, y0 + U(2), x0 + sw, y0 + U(2) + sw }; HBRUSH br = CreateSolidBrush(RGB(cur.rgb[0], cur.rgb[1], cur.rgb[2]));
+          FillRect(memDC, &sq, br); DeleteObject(br); FrameRect(memDC, &sq, (HBRUSH)GetStockObject(GRAY_BRUSH));
+          int tx = x0 + sw + U(7);
+          sprintf(l2, "#%02X%02X%02X %d,%d,%d", cur.rgb[0], cur.rgb[1], cur.rgb[2], cur.rgb[0], cur.rgb[1], cur.rgb[2]);
+          text(fSmall, lcd, tx, y0, l2, DT_LEFT);
+          sprintf(l2, "Lab %.0f %+.0f %+.0f", cur.L, cur.a, cur.b); text(fSmall, lcd, tx, y0 + U(12), l2, DT_LEFT);
+          text(fBig, RGB(232, 246, 238), tx, y0 + U(25), chip, DT_LEFT);
+          text(fSmall, dim, x0, y0 + U(47), prec, DT_LEFT);
+          text(fSmall, dim, x0, y0 + U(59), "name \xE2\x80\x94  HLC \xE2\x80\x94  Free \xE2\x80\x94", DT_LEFT);
+          sprintf(l2, "r%.0f \xC3\x97%.0f %s  log %d", radius, zoom, sdL < 2 ? "uniform" : sdL < 6 ? "mottled" : "speckled", nLogged);
+          text(fSmall, dim, x0, y0 + U(71), l2, DT_LEFT);
+      } else if (page == 1) {   /* lightness histogram of the sampled area */
+          float mx = 1; int bw = (scr.right - scr.left - U(16)) / 32, hb = U(66);
+          for (i = 0; i < 32; i++) if (histL[i] > mx) mx = histL[i];
+          for (i = 0; i < 32; i++) { int h = (int)(histL[i] / mx * hb); RECT r = { x0 + i * bw, y0 + U(70) - h, x0 + i * bw + bw - 1, y0 + U(70) };
+              HBRUSH br = CreateSolidBrush(lcd); FillRect(memDC, &r, br); DeleteObject(br); }
+          text(fSmall, dim, x0, y0 + U(74), "L* histogram  0 \xE2\x80\x94 100", DT_LEFT);
+      } else {   /* vectorscope: the sampled pixels on the a*b* plane */
+          int ccx = (scr.left + scr.right) / 2, ccy = scr.top + (scr.bottom - scr.top) / 2 - U(4), rr = U(38), k;
+          for (k = 0; k < 180; k++) { float a = k / 180.f * 2 * PI; SetPixel(memDC, ccx + (int)(cosf(a) * rr), ccy + (int)(sinf(a) * rr), dim); }
+          for (k = -rr; k <= rr; k += 2) { SetPixel(memDC, ccx + k, ccy, dim); SetPixel(memDC, ccx, ccy + k, dim); }
+          for (k = 0; k < nVs; k++) { int vx = ccx + (int)(vsA[k] / 80 * rr), vy = ccy - (int)(vsB[k] / 80 * rr); SetPixel(memDC, vx, vy, lcd); SetPixel(memDC, vx + 1, vy, lcd); }
+          text(fSmall, dim, scr.left + U(8), scr.bottom - U(16), "a*b* vectorscope", DT_LEFT);
+      } }
+    for (i = 0; i < 5; i++) text(fBtn, (i == 0 && hold) ? RGB(40, 20, 0) : RGB(235, 238, 240), (btn[i].left + btn[i].right) / 2, (btn[i].top + btn[i].bottom) / 2 - U(6.5f), BTN[i], DT_CENTER);
+    GdiFlush();
+    /* alpha from the shape, then premultiply */
+    for (y = 0; y < H; y++) for (x = 0; x < W; x++) {
+        float d = shape_d(x + 0.5f, y + 0.5f), a = d < -0.5f ? 1 : d > 0.5f ? 0 : 0.5f - d; BYTE *p = px + 4 * (y * W + x);
+        p[3] = (BYTE)(a * 255); if (a < 1) { p[0] = (BYTE)(p[0] * a); p[1] = (BYTE)(p[1] * a); p[2] = (BYTE)(p[2] * a); }
+    }
+    { POINT src = { 0, 0 }; SIZE sz = { W, H }; BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+      UpdateLayeredWindow(hwnd, NULL, NULL, &sz, memDC, &src, 0, &bf, ULW_ALPHA); }
+}
+
+/* ---------------------------------------------------------------- setup */
+static HFONT mkfont(float size, int weight, const wchar_t *face) {
+    return CreateFontW(-U(size), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH, face);
+}
+static void layout(void) {
+    BITMAPINFO bi = { 0 }; HDC sdc = GetDC(NULL); int i, bw, x0;
+    rl = U(RL); ro = U(RL + BEZ); W = 2 * ro; cx = ro; cy = ro; py0 = 2 * ro + U(GAP); H = py0 + U(PH);
+    scr.left = U(20); scr.right = W - U(20); scr.top = py0 + U(12); scr.bottom = scr.top + U(SCR_H);
+    bw = (scr.right - scr.left - U(4) * 4) / 5; x0 = scr.left;
+    for (i = 0; i < 5; i++) { btn[i].left = x0 + i * (bw + U(4)); btn[i].right = btn[i].left + bw; btn[i].top = scr.bottom + U(10); btn[i].bottom = btn[i].top + U(24); }
+    if (memDC) { DeleteObject(dib); DeleteDC(memDC); }
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = W; bi.bmiHeader.biHeight = -H; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+    memDC = CreateCompatibleDC(sdc); dib = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, (void **)&px, NULL, 0); SelectObject(memDC, dib);
+    capN = 2 * rl + 8; if (capN < 300) capN = 300;
+    if (capDC) { DeleteObject(capBmp); DeleteDC(capDC); }
+    bi.bmiHeader.biWidth = capN; bi.bmiHeader.biHeight = -capN;
+    capDC = CreateCompatibleDC(sdc); capBmp = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, (void **)&cap, NULL, 0); SelectObject(capDC, capBmp);
+    ReleaseDC(NULL, sdc);
+    if (fSmall) { DeleteObject(fSmall); DeleteObject(fBig); DeleteObject(fHud); DeleteObject(fBtn); }
+    fSmall = mkfont(8.6f, FW_NORMAL, L"Consolas"); fBig = mkfont(14, FW_BOLD, L"Consolas"); fHud = mkfont(10, FW_BOLD, L"Consolas"); fBtn = mkfont(9.5f, FW_BOLD, L"Segoe UI");
+}
+
+static int hit_btn(int x, int y) { int i; for (i = 0; i < 5; i++) { POINT p = { x, y }; if (PtInRect(&btn[i], p)) return i; } return -1; }
+
+static void copy_text(const char *s) {
+    size_t n = strlen(s) + 1; HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, n * 2); wchar_t *w;
+    if (!g || !OpenClipboard(hwnd)) return;
+    w = (wchar_t *)GlobalLock(g); MultiByteToWideChar(CP_UTF8, 0, s, -1, w, (int)n); GlobalUnlock(g);
+    EmptyClipboard(); SetClipboardData(CF_UNICODETEXT, g); CloseClipboard();
+}
+static void log_sample(void) { if (nLogged < 256) logged[nLogged++] = cur; MessageBeep(MB_OK); }
+static void sample_json(char *o, const Sample *s) {
+    char chip[48], prec[48]; munsell_text(s->mH, s->mV, s->mC, chip, prec);
+    sprintf(o, "{\"x\":%d,\"y\":%d,\"radius\":%.0f,\"rgb\":[%d,%d,%d],\"hex\":\"#%02X%02X%02X\",\"lab\":[%.2f,%.2f,%.2f],"
+               "\"munsell\":{\"chip\":\"%s\",\"notation\":\"%s\",\"hue\":%.2f,\"value\":%.2f,\"chroma\":%.2f}}",
+            s->x, s->y, s->r, s->rgb[0], s->rgb[1], s->rgb[2], s->rgb[0], s->rgb[1], s->rgb[2], s->L, s->a, s->b, chip, prec, s->mH, s->mV, s->mC);
+}
+static void finish(void) {
+    static char buf[256 * 400 + 64]; char one[400]; int i, n = 0;
+    n += sprintf(buf + n, "{\"samples\":[");
+    for (i = 0; i < nLogged; i++) { sample_json(one, &logged[i]); n += sprintf(buf + n, "%s%s", i ? "," : "", one); }
+    sprintf(buf + n, "]}");
+    copy_text(buf); fputs(buf, stdout); fputs("\n", stdout); fflush(stdout);
+    DestroyWindow(hwnd);
+}
+
+static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+    switch (m) {
+    case WM_NCHITTEST: {
+        POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) }; ScreenToClient(h, &p);
+        if (hypotf((float)(p.x - cx), (float)(p.y - cy)) <= rl || hit_btn(p.x, p.y) >= 0) return HTCLIENT;
+        return HTCAPTION; }
+    case WM_LBUTTONDOWN: {
+        int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp), b = hit_btn(x, y);
+        if (b == 0) hold = !hold; else if (b == 1) log_sample(); else if (b == 3) page = (page + 1) % 3; else if (b == 4) DestroyWindow(h);
+        else if (b == 2) { char one[400]; sample_json(one, &cur); copy_text(one); }
+        else if (hypotf((float)(x - cx), (float)(y - cy)) <= rl) log_sample();
+        render(); return 0; }
+    case WM_MOUSEWHEEL: {
+        int up = GET_WHEEL_DELTA_WPARAM(wp) > 0, ctrl = GET_KEYSTATE_WPARAM(wp) & MK_CONTROL, shift = GET_KEYSTATE_WPARAM(wp) & MK_SHIFT;
+        if (ctrl) { zoom *= up ? 1.25f : 0.8f; if (zoom < 1) zoom = 1; if (zoom > 16) zoom = 16; }
+        else if (shift) { radius += up ? 1 : -1; }
+        else radius *= up ? 1.25f : 0.8f;
+        if (radius < 0) radius = 0; if (radius > 128) radius = 128;
+        if (!hold) sample_now(); render(); return 0; }
+    case WM_KEYDOWN: {
+        RECT r; GetWindowRect(h, &r);
+        if (wp == VK_ESCAPE) DestroyWindow(h);
+        else if (wp == VK_RETURN) finish();
+        else if (wp == 'H') hold = !hold;
+        else if (wp == 'C') { char one[400]; sample_json(one, &cur); copy_text(one); }
+        else if (wp == 'M' || wp == VK_TAB) page = (page + 1) % 3;
+        else if (wp == VK_SPACE) log_sample();
+        else if (wp == VK_LEFT || wp == VK_RIGHT || wp == VK_UP || wp == VK_DOWN) {
+            int dx = wp == VK_LEFT ? -1 : wp == VK_RIGHT ? 1 : 0, dy = wp == VK_UP ? -1 : wp == VK_DOWN ? 1 : 0;
+            SetWindowPos(h, NULL, r.left + dx, r.top + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); }
+        if (IsWindow(h)) { if (!hold) sample_now(); render(); }
+        return 0; }
+    case WM_TIMER: if (!hold) { sample_now(); render(); } return 0;
+    case WM_DPICHANGED: K = HIWORD(wp) / 96.f * userScale; layout(); { RECT *r = (RECT *)lp; SetWindowPos(h, NULL, r->left, r->top, W, H, SWP_NOZORDER | SWP_NOACTIVATE); } render(); return 0;
+    case WM_DESTROY: PostQuitMessage(0); return 0;
+    }
+    return DefWindowProcW(h, m, wp, lp);
+}
+
+int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, PWSTR cmd, int show) {
+    WNDCLASSW wc = { 0 }; MSG msg; RECT wa; int argc, i; LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    for (i = 1; i < argc; i++) { if (!wcscmp(argv[i], L"--scale") && i + 1 < argc) userScale = (float)_wtof(argv[++i]);
+        else if (!wcscmp(argv[i], L"--shot") && i + 1 < argc) wcsncpy(shotPath, argv[++i], MAX_PATH - 1); }
+    { HMODULE u = GetModuleHandleW(L"user32.dll"); typedef BOOL (WINAPI *F)(HANDLE); F f = (F)GetProcAddress(u, "SetProcessDpiAwarenessContext");
+      if (f) f((HANDLE)-4); }   /* per-monitor v2: the capture and the window are in real pixels */
+    for (i = 0; i < 256; i++) lin8[i] = s2l(i / 255.f);
+    load_lut();
+    { HDC s = GetDC(NULL); K = GetDeviceCaps(s, LOGPIXELSX) / 96.f * userScale; ReleaseDC(NULL, s); }
+    layout();
+    wc.lpfnWndProc = wndproc; wc.hInstance = hi; wc.lpszClassName = L"ChipScope"; wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_CROSS);
+    RegisterClassW(&wc);
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"ChipScope", L"Chip's analyser", WS_POPUP,
+                           wa.right - W - 40, wa.bottom - H - 40, W, H, NULL, NULL, hi, NULL);
+    SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);   /* the lens sees what's behind it, never itself */
+    sample_now(); render();
+    if (shotPath[0]) {   /* for checking the look: the window hides from screen capture, so it saves its own frame */
+        FILE *f = _wfopen(shotPath, L"wb"); BITMAPFILEHEADER fh = { 0 }; BITMAPINFOHEADER ih = { 0 };
+        ih.biSize = sizeof ih; ih.biWidth = W; ih.biHeight = -H; ih.biPlanes = 1; ih.biBitCount = 32;
+        fh.bfType = 0x4D42; fh.bfOffBits = sizeof fh + sizeof ih; fh.bfSize = fh.bfOffBits + W * H * 4;
+        if (f) { fwrite(&fh, sizeof fh, 1, f); fwrite(&ih, sizeof ih, 1, f); fwrite(px, 4, (size_t)W * H, f); fclose(f); }
+        return 0; }
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE); SetForegroundWindow(hwnd);
+    SetTimer(hwnd, 1, 33, NULL);
+    while (GetMessageW(&msg, NULL, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+    return 0;
+}
