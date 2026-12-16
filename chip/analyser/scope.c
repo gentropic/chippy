@@ -46,7 +46,7 @@ static HFONT fSmall, fBig, fHud, fBtn; static int btnTextH;
 /* ---------------------------------------------------------------- state */
 static float radius = 4, zoom = 4;      /* sampled radius (screen px), magnification */
 static int hold, page;                   /* page 0 values, 1 histogram, 2 vectorscope */
-typedef struct { int x, y; float r; BYTE rgb[3]; float L, a, b, mH, mV, mC; } Sample;
+typedef struct { int x, y; float r; BYTE rgb[3]; float L, a, b, mH, mV, mC; char *extra; } Sample;   /* extra: the page's data, JSON */
 /* the rendered housing (blender/render_housing.py): BGRA premultiplied at the window's size; NULL = draw it in code */
 static BYTE *hUp, *hDown, *hLed, *hGlass;
 static int pressed = -1;   /* the key held down, shown pressed */
@@ -441,15 +441,43 @@ static void copy_text(const char *s) {
     w = (wchar_t *)GlobalLock(g); MultiByteToWideChar(CP_UTF8, 0, s, -1, w, (int)n); GlobalUnlock(g);
     EmptyClipboard(); SetClipboardData(CF_UNICODETEXT, g); CloseClipboard();
 }
-static void log_sample(void) { if (nLogged < 256) logged[nLogged++] = cur; MessageBeep(MB_OK); }
+static char *page_extra(void) {   /* what the current page shows, as JSON members (",\"...\":..."), or NULL */
+    char *o = (char *)malloc(16384), *w = o; int i;
+    if (!o) return NULL;
+    if (page == 1) {
+        w += sprintf(w, ",\"histogram_L\":{\"bins\":32,\"range\":[0,100],\"counts\":[");
+        for (i = 0; i < 32; i++) w += sprintf(w, "%s%.0f", i ? "," : "", histL[i]);
+        w += sprintf(w, "]}");
+    } else if (page == 2 && nVs > 0) {
+        double ma = 0, mb = 0, va = 0, vb = 0;
+        for (i = 0; i < nVs; i++) { ma += vsA[i]; mb += vsB[i]; } ma /= nVs; mb /= nVs;
+        for (i = 0; i < nVs; i++) { va += (vsA[i] - ma) * (vsA[i] - ma); vb += (vsB[i] - mb) * (vsB[i] - mb); }
+        w += sprintf(w, ",\"ab\":{\"mean\":[%.2f,%.2f],\"sd\":[%.2f,%.2f],\"pixels\":%d}", ma, mb, sqrt(va / nVs), sqrt(vb / nVs), nVs);
+    } else if (page == 3 && vgOk) {
+        char rng[16]; if (vgRange > 0) sprintf(rng, "%.0f", vgRange); else strcpy(rng, "null");   /* null: not reached in the window */
+        w += sprintf(w, ",\"variogram\":{\"variable\":\"L*\",\"sill\":%.3f,\"range_px\":%s,\"anisotropy\":{\"ratio\":%.2f,\"direction_deg\":%.0f},\"lags\":[",
+                     vgSill, rng, vgRatio, vgDir);
+        for (i = 1; i <= vgL; i++) if (vgOmni[i] >= 0) w += sprintf(w, "%s[%d,%.3f]", w[-1] == '[' ? "" : ",", i, vgOmni[i]);
+        w += sprintf(w, "]}");
+    } else { free(o); return NULL; }
+    return o;
+}
+static void log_sample(void) {
+    if (nLogged < 256) { logged[nLogged] = cur; logged[nLogged].extra = page_extra(); nLogged++; }
+    MessageBeep(MB_OK);
+}
 static void sample_json(char *o, const Sample *s) {
     char chip[48], prec[48]; munsell_text(s->mH, s->mV, s->mC, chip, prec);
     sprintf(o, "{\"x\":%d,\"y\":%d,\"radius\":%.0f,\"rgb\":[%d,%d,%d],\"hex\":\"#%02X%02X%02X\",\"lab\":[%.2f,%.2f,%.2f],"
-               "\"munsell\":{\"chip\":\"%s\",\"notation\":\"%s\",\"hue\":%.2f,\"value\":%.2f,\"chroma\":%.2f}}",
-            s->x, s->y, s->r, s->rgb[0], s->rgb[1], s->rgb[2], s->rgb[0], s->rgb[1], s->rgb[2], s->L, s->a, s->b, chip, prec, s->mH, s->mV, s->mC);
+               "\"munsell\":{\"chip\":\"%s\",\"notation\":\"%s\",\"hue\":%.2f,\"value\":%.2f,\"chroma\":%.2f}%s}",
+            s->x, s->y, s->r, s->rgb[0], s->rgb[1], s->rgb[2], s->rgb[0], s->rgb[1], s->rgb[2], s->L, s->a, s->b, chip, prec, s->mH, s->mV, s->mC,
+            s->extra ? s->extra : "");
+}
+static void copy_current(void) {   /* COPY: the sample, plus what the current page shows */
+    static char one[17000]; Sample t = cur; t.extra = page_extra(); sample_json(one, &t); copy_text(one); free(t.extra);
 }
 static void finish(void) {
-    static char buf[256 * 400 + 64]; char one[400]; int i, n = 0;
+    static char buf[256 * 17000 + 64]; static char one[17000]; int i, n = 0;
     n += sprintf(buf + n, "{\"samples\":[");
     for (i = 0; i < nLogged; i++) { sample_json(one, &logged[i]); n += sprintf(buf + n, "%s%s", i ? "," : "", one); }
     sprintf(buf + n, "]}");
@@ -496,7 +524,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         pressed = -1; ReleaseCapture();
         if (hit_btn(x, y) == b) {
             if (b == 0) hold = !hold; else if (b == 1) log_sample(); else if (b == 3) page = (page + 1) % 4;
-            else if (b == 2) { char one[400]; sample_json(one, &cur); copy_text(one); }
+            else if (b == 2) copy_current();
             else if (b == 4) { DestroyWindow(h); return 0; }
         }
         render(); return 0; }
@@ -506,7 +534,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (wp == VK_ESCAPE) DestroyWindow(h);
         else if (wp == VK_RETURN) finish();
         else if (wp == 'H') hold = !hold;
-        else if (wp == 'C') { char one[400]; sample_json(one, &cur); copy_text(one); }
+        else if (wp == 'C') copy_current();
         else if (wp == 'M' || wp == VK_TAB) page = (page + 1) % 4;
         else if (wp == VK_SPACE) log_sample();
         else if (wp == VK_LEFT || wp == VK_RIGHT || wp == VK_UP || wp == VK_DOWN) {
