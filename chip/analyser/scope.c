@@ -30,14 +30,14 @@
 /* ---------------------------------------------------------------- layout (units; K = pixels per unit) */
 static float K = 1.75f, userScale = 1.0f;
 #define U(v) ((int)lroundf((v) * K))
-static const float RL = 86, BEZ = 11, GAP = 5, PH = 150, SCR_H = 96;   /* lens radius, bezel, neck gap, panel, screen */
-static int W, H, cx, cy, rl, ro, py0;     /* window size, lens centre, radii, panel top (pixels) */
+static const float RL = 80, CUP = 7, MARG = 14, DSP_H = 50, BTN_H = 19;   /* lens radius, rubber eyecup, body margin, display, keys */
+static int W, H, cx, cy, rl, rc, py0;     /* window size, lens centre, lens radius, eyecup outer radius, display top (pixels) */
 static RECT scr, btn[5];
 static const char *BTN[5] = { "HOLD", "LOG", "COPY", "MODE", "\xC3\x97" };
 
 static HWND hwnd; static HDC memDC; static HBITMAP dib; static BYTE *px;
 static HDC capDC; static HBITMAP capBmp; static BYTE *cap; static int capN;
-static HFONT fSmall, fBig, fHud, fBtn;
+static HFONT fSmall, fBig, fHud, fBtn; static int btnTextH;
 
 /* ---------------------------------------------------------------- state */
 static float radius = 4, zoom = 4;      /* sampled radius (screen px), magnification */
@@ -142,10 +142,9 @@ static float rrect_d(float x, float y, float x0, float y0, float x1, float y1, f
     float qx = fabsf(x - (x0 + x1) / 2) - ((x1 - x0) / 2 - rad), qy = fabsf(y - (y0 + y1) / 2) - ((y1 - y0) / 2 - rad);
     float ox = qx > 0 ? qx : 0, oy = qy > 0 ? qy : 0; return hypotf(ox, oy) + (qx > qy ? (qx < 0 ? qx : 0) : (qy < 0 ? qy : 0)) - rad;
 }
-static float shape_d(float x, float y) {   /* the whole instrument: lens housing, neck, panel */
-    float d1 = hypotf(x - cx, y - cy) - ro, d2 = rrect_d(x, y, cx - U(34), cy, cx + U(34), (float)py0 + U(10), (float)U(6)),
-          d3 = rrect_d(x, y, 0.5f, (float)py0, W - 0.5f, H - 0.5f, (float)U(16));
-    float d = d1 < d2 ? d1 : d2; return d < d3 ? d : d3;
+static float shape_d(float x, float y) {   /* the body: a tombstone, the round lens housing on top of a rounded block */
+    float d1 = hypotf(x - cx, y - cy) - (W / 2.f - 0.5f), d2 = rrect_d(x, y, 0.5f, (float)cy, W - 0.5f, H - 0.5f, (float)U(18));
+    return d1 < d2 ? d1 : d2;
 }
 static void steel(int x, int y, float lit, float *r, float *g, float *b) {   /* Chip's forged steel: grey, brushed, warm-cool */
     float n = hash2(x / 2, y) * 0.06f + hash2(x, y) * 0.03f, v = 0.50f + lit * 0.22f + n;
@@ -175,19 +174,16 @@ static void render(void) {
             r = p[2] / 255.f; g = p[1] / 255.f; b = p[0] / 255.f;
             { float e = d / rl; float v = 1 - 0.35f * e * e * e * e; r *= v; g *= v; b *= v; }   /* a touch of vignette */
             put(x, y, r, g, b);
-        } else if (d <= ro + 1) {   /* the bezel: forged steel, chamfered in and out */
-            float t = (d - rl) / (ro - rl), nx = (fx - cx) / d, ny = (fy - cy) / d, lit = 0;
-            if (t < 0.28f) lit = -(nx * lx + ny * ly) * 1.2f;        /* inner chamfer faces in */
-            else if (t > 0.72f) lit = (nx * lx + ny * ly) * 1.1f;    /* outer chamfer faces out */
-            else lit = 0.15f;
-            steel(x, y, lit, &r, &g, &b); put(x, y, r, g, b);
-        } else {   /* neck and panel */
-            float edge = -shape_d(fx, fy), lit = edge < U(3) ? (fy < py0 + U(20) ? 0.5f : -0.3f) * (1 - edge / U(3)) : 0;
-            int vinyl = (fx < U(12) || fx > W - U(12)) && fy > py0 + U(8) && fy < H - U(8);
-            if (vinyl) {   /* the blue grip, as on his handle */
-                float n = hash2(x, y) * 0.05f + hash2(x / 3, y / 3) * 0.04f; r = 0.13f + n; g = 0.30f + n; b = 0.62f + n;
-                if (edge < U(2)) { r *= 0.8f; g *= 0.8f; b *= 0.8f; }
-            } else steel(x, y, lit, &r, &g, &b);
+        } else if (d <= rc) {   /* the rubber eyecup round the lens */
+            float t = (d - rl) / (rc - rl), nx = (fx - cx) / d, ny = (fy - cy) / d, l = (nx * lx + ny * ly) * (t < 0.5f ? -1.f : 1.f);
+            float v = 0.10f + 0.07f * l * (1 - fabsf(t - 0.5f) * 2) + hash2(x, y) * 0.025f;
+            if (t < 0.12f) v = 0.04f;   /* the inner lip, in shadow */
+            put(x, y, v, v, v * 1.05f);
+        } else {   /* the yellow body: satin plastic, bevelled at the edge */
+            float e = -shape_d(fx, fy), gx = shape_d(fx + 1, fy) - shape_d(fx - 1, fy), gy = shape_d(fx, fy + 1) - shape_d(fx, fy - 1), gl = hypotf(gx, gy) + 1e-6f;
+            float bev = e < U(4) ? (-(gx * lx + gy * ly) / gl) * (1 - e / U(4)) : 0, top = 1 - fy / H, n = hash2(x, y) * 0.03f + hash2(x / 3, y / 3) * 0.02f;
+            float k = 0.92f + 0.10f * top + 0.28f * bev + n;
+            r = 0.97f * k; g = 0.75f * k; b = 0.10f * k;
             put(x, y, r, g, b);
         }
     }
@@ -202,7 +198,7 @@ static void render(void) {
         for (y = b.top; y < b.bottom; y++) for (x = b.left; x < b.right; x++) {
             float d = rrect_d(x + 0.5f, y + 0.5f, (float)b.left, (float)b.top, (float)b.right, (float)b.bottom, (float)U(4));
             if (d < 0) { float t = (float)(y - b.top) / (b.bottom - b.top), v = 0.36f + 0.16f * (1 - t) + (d > -U(1.5f) ? (t < 0.5f ? 0.12f : -0.12f) : 0);
-                if (lit) put(x, y, v * 1.7f, v * 1.1f, v * 0.35f); else put(x, y, v, v, v * 1.03f); } } }
+                v *= 0.42f; if (lit) put(x, y, 0.95f, 0.30f, 0.12f); else put(x, y, v, v, v * 1.05f); } } }
     /* the lens overlay: crosshair, ticks, the sampled ring (red, as a rangefinder's reticle) */
     { float R = 1.0f, G = 0.16f, B = 0.12f; int gap = U(9), len = rl - U(4);
       for (i = gap; i < len; i++) { float a = 0.85f; blend(cx + i, cy, R, G, B, a); blend(cx - i, cy, R, G, B, a); blend(cx, cy + i, R, G, B, a); blend(cx, cy - i, R, G, B, a); }
@@ -215,37 +211,36 @@ static void render(void) {
     /* text: the LED readout in the lens, then the screen */
     munsell_text(cur.mH, cur.mV, cur.mC, chip, prec);
     sprintf(l1, "#%02X%02X%02X", cur.rgb[0], cur.rgb[1], cur.rgb[2]);
-    text(fHud, RGB(40, 0, 0), cx + 1, cy + rl - U(40) + 1, l1, DT_CENTER); text(fHud, RGB(255, 52, 36), cx, cy + rl - U(40), l1, DT_CENTER);
-    text(fHud, RGB(40, 0, 0), cx + 1, cy + rl - U(27) + 1, chip, DT_CENTER); text(fHud, RGB(255, 52, 36), cx, cy + rl - U(27), chip, DT_CENTER);
-    if (hold) { text(fHud, RGB(255, 52, 36), cx, cy - rl + U(14), "HOLD", DT_CENTER); }
-    { int x0 = scr.left + U(8), y0 = scr.top + U(7), sw = U(40);
+    text(fHud, RGB(40, 0, 0), cx + 1, cy + rl - U(26) + 1, l1, DT_CENTER); text(fHud, RGB(255, 52, 36), cx, cy + rl - U(26), l1, DT_CENTER);
+    sprintf(l2, "r%.0f  \xC3\x97%.0f", radius, zoom);
+    text(fHud, RGB(40, 0, 0), cx - rl + U(30) + 1, cy - U(16) + 1, l2, DT_LEFT); text(fHud, RGB(255, 52, 36), cx - rl + U(30), cy - U(16), l2, DT_LEFT);
+    if (hold) { text(fHud, RGB(255, 52, 36), cx, cy - rl + U(16), "HOLD", DT_CENTER); }
+    { int x0 = scr.left + U(5), y0 = scr.top + U(4), sw = U(23);
       COLORREF lcd = RGB(190, 232, 214), dim = RGB(110, 160, 145);
       if (page == 0) {
-          RECT sq = { x0, y0 + U(2), x0 + sw, y0 + U(2) + sw }; HBRUSH br = CreateSolidBrush(RGB(cur.rgb[0], cur.rgb[1], cur.rgb[2]));
+          RECT sq = { x0, y0 + U(1), x0 + sw, y0 + U(1) + sw }; HBRUSH br = CreateSolidBrush(RGB(cur.rgb[0], cur.rgb[1], cur.rgb[2]));
+          int tx = x0 + sw + U(6);
           FillRect(memDC, &sq, br); DeleteObject(br); FrameRect(memDC, &sq, (HBRUSH)GetStockObject(GRAY_BRUSH));
-          int tx = x0 + sw + U(7);
-          sprintf(l2, "#%02X%02X%02X %d,%d,%d", cur.rgb[0], cur.rgb[1], cur.rgb[2], cur.rgb[0], cur.rgb[1], cur.rgb[2]);
-          text(fSmall, lcd, tx, y0, l2, DT_LEFT);
-          sprintf(l2, "Lab %.0f %+.0f %+.0f", cur.L, cur.a, cur.b); text(fSmall, lcd, tx, y0 + U(12), l2, DT_LEFT);
-          text(fBig, RGB(232, 246, 238), tx, y0 + U(25), chip, DT_LEFT);
-          text(fSmall, dim, x0, y0 + U(47), prec, DT_LEFT);
-          text(fSmall, dim, x0, y0 + U(59), "name \xE2\x80\x94  HLC \xE2\x80\x94  Free \xE2\x80\x94", DT_LEFT);
-          sprintf(l2, "r%.0f \xC3\x97%.0f %s  log %d", radius, zoom, sdL < 2 ? "uniform" : sdL < 6 ? "mottled" : "speckled", nLogged);
-          text(fSmall, dim, x0, y0 + U(71), l2, DT_LEFT);
+          text(fBig, RGB(232, 246, 238), tx, y0, chip, DT_LEFT);
+          text(fSmall, dim, tx, y0 + U(15), prec, DT_LEFT);
+          sprintf(l2, "#%02X%02X%02X  Lab %.0f %+.0f %+.0f", cur.rgb[0], cur.rgb[1], cur.rgb[2], cur.L, cur.a, cur.b);
+          text(fSmall, lcd, x0, y0 + U(27), l2, DT_LEFT);
+          sprintf(l2, "%s \xC2\xB7 log %d \xC2\xB7 name \xE2\x80\x94", sdL < 2 ? "uniform" : sdL < 6 ? "mottled" : "speckled", nLogged);
+          text(fSmall, dim, x0, y0 + U(37), l2, DT_LEFT);
       } else if (page == 1) {   /* lightness histogram of the sampled area */
-          float mx = 1; int bw = (scr.right - scr.left - U(16)) / 32, hb = U(66);
+          float mx = 1; int bw = (scr.right - scr.left - U(10)) / 32, hb = U(34);
           for (i = 0; i < 32; i++) if (histL[i] > mx) mx = histL[i];
-          for (i = 0; i < 32; i++) { int h = (int)(histL[i] / mx * hb); RECT r = { x0 + i * bw, y0 + U(70) - h, x0 + i * bw + bw - 1, y0 + U(70) };
+          for (i = 0; i < 32; i++) { int h = (int)(histL[i] / mx * hb); RECT r = { x0 + i * bw, y0 + U(36) - h, x0 + i * bw + bw - 1, y0 + U(36) };
               HBRUSH br = CreateSolidBrush(lcd); FillRect(memDC, &r, br); DeleteObject(br); }
-          text(fSmall, dim, x0, y0 + U(74), "L* histogram  0 \xE2\x80\x94 100", DT_LEFT);
+          text(fSmall, dim, x0, y0 + U(37), "L* histogram", DT_LEFT);
       } else {   /* vectorscope: the sampled pixels on the a*b* plane */
-          int ccx = (scr.left + scr.right) / 2, ccy = scr.top + (scr.bottom - scr.top) / 2 - U(4), rr = U(38), k;
+          int ccx = (scr.left + scr.right) / 2, ccy = (scr.top + scr.bottom) / 2, rr = U(21), k;
           for (k = 0; k < 180; k++) { float a = k / 180.f * 2 * PI; SetPixel(memDC, ccx + (int)(cosf(a) * rr), ccy + (int)(sinf(a) * rr), dim); }
           for (k = -rr; k <= rr; k += 2) { SetPixel(memDC, ccx + k, ccy, dim); SetPixel(memDC, ccx, ccy + k, dim); }
           for (k = 0; k < nVs; k++) { int vx = ccx + (int)(vsA[k] / 80 * rr), vy = ccy - (int)(vsB[k] / 80 * rr); SetPixel(memDC, vx, vy, lcd); SetPixel(memDC, vx + 1, vy, lcd); }
-          text(fSmall, dim, scr.left + U(8), scr.bottom - U(16), "a*b* vectorscope", DT_LEFT);
+          text(fSmall, dim, scr.left + U(5), scr.bottom - U(13), "a*b*", DT_LEFT);
       } }
-    for (i = 0; i < 5; i++) text(fBtn, (i == 0 && hold) ? RGB(40, 20, 0) : RGB(235, 238, 240), (btn[i].left + btn[i].right) / 2, (btn[i].top + btn[i].bottom) / 2 - U(6.5f), BTN[i], DT_CENTER);
+    for (i = 0; i < 5; i++) text(fBtn, RGB(245, 230, 160), (btn[i].left + btn[i].right) / 2, (btn[i].top + btn[i].bottom) / 2 - btnTextH / 2, BTN[i], DT_CENTER);
     GdiFlush();
     /* alpha from the shape, then premultiply */
     for (y = 0; y < H; y++) for (x = 0; x < W; x++) {
@@ -262,10 +257,12 @@ static HFONT mkfont(float size, int weight, const wchar_t *face) {
 }
 static void layout(void) {
     BITMAPINFO bi = { 0 }; HDC sdc = GetDC(NULL); int i, bw, x0;
-    rl = U(RL); ro = U(RL + BEZ); W = 2 * ro; cx = ro; cy = ro; py0 = 2 * ro + U(GAP); H = py0 + U(PH);
-    scr.left = U(20); scr.right = W - U(20); scr.top = py0 + U(12); scr.bottom = scr.top + U(SCR_H);
-    bw = (scr.right - scr.left - U(4) * 4) / 5; x0 = scr.left;
-    for (i = 0; i < 5; i++) { btn[i].left = x0 + i * (bw + U(4)); btn[i].right = btn[i].left + bw; btn[i].top = scr.bottom + U(10); btn[i].bottom = btn[i].top + U(24); }
+    rl = U(RL); rc = U(RL + CUP); W = 2 * U(RL + CUP + MARG); cx = W / 2; cy = W / 2;
+    py0 = cy + rc + U(9);
+    scr.left = U(MARG); scr.right = W - U(MARG); scr.top = py0; scr.bottom = scr.top + U(DSP_H);
+    bw = (scr.right - scr.left - U(3) * 4) / 5; x0 = scr.left;
+    for (i = 0; i < 5; i++) { btn[i].left = x0 + i * (bw + U(3)); btn[i].right = btn[i].left + bw; btn[i].top = scr.bottom + U(7); btn[i].bottom = btn[i].top + U(BTN_H); }
+    H = btn[0].bottom + U(12);
     if (memDC) { DeleteObject(dib); DeleteDC(memDC); }
     bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = W; bi.bmiHeader.biHeight = -H; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
     memDC = CreateCompatibleDC(sdc); dib = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, (void **)&px, NULL, 0); SelectObject(memDC, dib);
@@ -275,7 +272,13 @@ static void layout(void) {
     capDC = CreateCompatibleDC(sdc); capBmp = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, (void **)&cap, NULL, 0); SelectObject(capDC, capBmp);
     ReleaseDC(NULL, sdc);
     if (fSmall) { DeleteObject(fSmall); DeleteObject(fBig); DeleteObject(fHud); DeleteObject(fBtn); }
-    fSmall = mkfont(8.6f, FW_NORMAL, L"Consolas"); fBig = mkfont(14, FW_BOLD, L"Consolas"); fHud = mkfont(10, FW_BOLD, L"Consolas"); fBtn = mkfont(9.5f, FW_BOLD, L"Segoe UI");
+    fSmall = mkfont(8.2f, FW_NORMAL, L"Consolas"); fBig = mkfont(13, FW_BOLD, L"Consolas"); fHud = mkfont(9.5f, FW_BOLD, L"Consolas");
+    {   /* the key labels: the largest size at which the widest one fits its key */
+        float sz; for (sz = 9.f; sz > 5.f; sz -= 0.25f) { SIZE e; int k, ok = 1; fBtn = mkfont(sz, FW_BOLD, L"Segoe UI"); SelectObject(memDC, fBtn);
+            for (k = 0; k < 5; k++) { wchar_t w[16]; MultiByteToWideChar(CP_UTF8, 0, BTN[k], -1, w, 16); GetTextExtentPoint32W(memDC, w, (int)wcslen(w), &e);
+                if (e.cx > (btn[k].right - btn[k].left) - U(5)) ok = 0; btnTextH = e.cy; }
+            if (ok) break; DeleteObject(fBtn); }
+    }
 }
 
 static int hit_btn(int x, int y) { int i; for (i = 0; i < 5; i++) { POINT p = { x, y }; if (PtInRect(&btn[i], p)) return i; } return -1; }
