@@ -43,16 +43,46 @@ def mat(name, base, rough, **kw):
     m = bpy.data.materials.new(name); m.use_nodes = True; nt = m.node_tree; b = nt.nodes["Principled BSDF"]
     b.inputs["Base Color"].default_value = (*base, 1); b.inputs["Roughness"].default_value = rough
     for k, v in kw.items():
-        if k in ("grain", "grain_scale", "stipple"): continue
+        if k in ("grain", "grain_scale", "stipple", "wear"): continue
         b.inputs[k].default_value = v
     if kw.get("stipple"):   # a field instrument's moulded grain (Mold-Tech / VDI 3400 style): pebbles of ~0.4 mm over a finer sand
         tc = nt.nodes.new("ShaderNodeTexCoord").outputs["Object"]
-        vo = node(nt, "ShaderNodeTexVoronoi", **{"Scale": 1500.0, "Randomness": 1.0}); vo.feature = "F1"; nt.links.new(tc, vo.inputs["Vector"])
-        sand = node(nt, "ShaderNodeTexNoise", **{"Scale": 9000.0, "Detail": 2.0}); nt.links.new(tc, sand.inputs["Vector"])
+        vo = node(nt, "ShaderNodeTexVoronoi", **{"Scale": 700.0, "Randomness": 1.0}); vo.feature = "F1"; nt.links.new(tc, vo.inputs["Vector"])
+        sand = node(nt, "ShaderNodeTexNoise", **{"Scale": 5000.0, "Detail": 2.0}); nt.links.new(tc, sand.inputs["Vector"])
         inv = node(nt, "ShaderNodeMath", operation="SUBTRACT"); inv.inputs[0].default_value = 1.0; nt.links.new(vo.outputs["Distance"], inv.inputs[1])
         mix = node(nt, "ShaderNodeMath", operation="MULTIPLY_ADD"); mix.inputs[1].default_value = 0.25; nt.links.new(sand.outputs["Fac"], mix.inputs[0]); nt.links.new(inv.outputs[0], mix.inputs[2])
-        bp = node(nt, "ShaderNodeBump", **{"Strength": kw["stipple"], "Distance": 0.00008}); nt.links.new(mix.outputs[0], bp.inputs["Height"])
+        bp = node(nt, "ShaderNodeBump", **{"Strength": kw["stipple"], "Distance": 0.00016}); nt.links.new(mix.outputs[0], bp.inputs["Height"])
         nt.links.new(bp.outputs["Normal"], b.inputs["Normal"])
+    if kw.get("wear"):   # field use: scratches, grime in the crevices, a worn rim
+        tc = nt.nodes.new("ShaderNodeTexCoord").outputs["Object"]
+        scratch = None
+        for ang, sc_ in ((0.35, 900.0), (-0.9, 1100.0), (1.6, 750.0)):   # fine scratches in three directions
+            rot = node(nt, "ShaderNodeMapping"); rot.inputs["Rotation"].default_value = (0, ang, 0); nt.links.new(tc, rot.inputs["Vector"])   # turn, then stretch
+            mp = node(nt, "ShaderNodeMapping"); mp.inputs["Scale"].default_value = (sc_, 40.0, sc_ * 0.02); nt.links.new(rot.outputs["Vector"], mp.inputs["Vector"])
+            nz = node(nt, "ShaderNodeTexNoise", **{"Scale": 1.0, "Detail": 1.0}); nt.links.new(mp.outputs["Vector"], nz.inputs["Vector"])
+            th = node(nt, "ShaderNodeMapRange", **{"From Min": 0.66, "From Max": 0.70}); nt.links.new(nz.outputs["Fac"], th.inputs["Value"])
+            patch = node(nt, "ShaderNodeTexNoise", **{"Scale": 60.0 + sc_ * 0.02, "Detail": 2.0}); nt.links.new(tc, patch.inputs["Vector"])   # scratches come in patches
+            pm = node(nt, "ShaderNodeMapRange", **{"From Min": 0.55, "From Max": 0.65}); nt.links.new(patch.outputs["Fac"], pm.inputs["Value"])
+            one = node(nt, "ShaderNodeMath", operation="MULTIPLY"); nt.links.new(th.outputs["Result"], one.inputs[0]); nt.links.new(pm.outputs["Result"], one.inputs[1])
+            if scratch is None: scratch = one.outputs[0]
+            else:
+                mx = node(nt, "ShaderNodeMath", operation="MAXIMUM"); nt.links.new(scratch, mx.inputs[0]); nt.links.new(one.outputs[0], mx.inputs[1]); scratch = mx.outputs[0]
+        rough = node(nt, "ShaderNodeMath", operation="MULTIPLY_ADD"); rough.inputs[1].default_value = -0.3; rough.inputs[2].default_value = b.inputs["Roughness"].default_value
+        nt.links.new(scratch, rough.inputs[0]); nt.links.new(rough.outputs[0], b.inputs["Roughness"])
+        ao = nt.nodes.new("ShaderNodeAmbientOcclusion"); ao.inputs["Distance"].default_value = 0.004   # grime where it can't be wiped
+        geo = nt.nodes.new("ShaderNodeNewGeometry")
+        rim = node(nt, "ShaderNodeMapRange", **{"From Min": 0.52, "From Max": 0.62}); nt.links.new(geo.outputs["Pointiness"], rim.inputs["Value"])
+        base = b.inputs["Base Color"].default_value[:]
+        c1 = node(nt, "ShaderNodeMix"); c1.data_type = "RGBA"; S_ = {x.identifier: x for x in c1.inputs}   # base -> grime
+        S_["A_Color"].default_value = (base[0] * 0.45, base[1] * 0.36, base[2] * 0.3 + 0.01, 1); S_["B_Color"].default_value = base
+        nt.links.new(ao.outputs["AO"], S_["Factor_Float"])
+        c2 = node(nt, "ShaderNodeMix"); c2.data_type = "RGBA"; S2 = {x.identifier: x for x in c2.inputs}   # + worn rim and scratches: paler
+        nt.links.new([o for o in c1.outputs if o.identifier == "Result_Color"][0], S2["A_Color"]); S2["B_Color"].default_value = (1.0, 0.78, 0.35, 1)
+        wear = node(nt, "ShaderNodeMath", operation="MAXIMUM"); nt.links.new(scratch, wear.inputs[0])
+        rw = node(nt, "ShaderNodeMath", operation="MULTIPLY"); rw.inputs[1].default_value = 0.35; nt.links.new(rim.outputs["Result"], rw.inputs[0]); nt.links.new(rw.outputs[0], wear.inputs[1])
+        ws = node(nt, "ShaderNodeMath", operation="MULTIPLY"); ws.inputs[1].default_value = 0.45; nt.links.new(wear.outputs[0], ws.inputs[0])
+        nt.links.new(ws.outputs[0], S2["Factor_Float"])
+        nt.links.new([o for o in c2.outputs if o.identifier == "Result_Color"][0], b.inputs["Base Color"])
     if kw.get("grain"):   # a fine texture (rubber)
         tc = nt.nodes.new("ShaderNodeTexCoord").outputs["Object"]
         n1 = node(nt, "ShaderNodeTexNoise", **{"Scale": kw.get("grain_scale", 5200.0), "Detail": 3.0, "Roughness": 0.6}); nt.links.new(tc, n1.inputs["Vector"])
@@ -62,7 +92,7 @@ def mat(name, base, rough, **kw):
 
 
 M = {
-    "yellow": mat("yellow ABS", (1.0, 0.52, 0.0), 0.66, **{"Specular IOR Level": 0.25, "Subsurface Weight": 0.03, "stipple": 0.8}),
+    "yellow": mat("yellow ABS", (1.0, 0.52, 0.0), 0.66, **{"Specular IOR Level": 0.25, "Subsurface Weight": 0.03, "stipple": 1.0, "wear": 1}),
     "rubber": mat("rubber", (0.022, 0.022, 0.024), 0.72, **{"Sheen Weight": 0.35, "Sheen Roughness": 0.5, "grain": 0.3, "grain_scale": 3800.0}),
     "bezel": mat("display bezel", (0.012, 0.012, 0.013), 0.45),
     "ink": mat("legend ink", (0.80, 0.80, 0.76), 0.55),
