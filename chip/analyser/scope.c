@@ -47,7 +47,8 @@ static HFONT fSmall, fBig, fHud, fBtn; static int btnTextH;
 
 /* ---------------------------------------------------------------- state */
 static float radius = 4, zoom = 4;      /* sampled radius (screen px), magnification */
-static int hold, page;                   /* page 0 values, 1 histogram, 2 vectorscope */
+static int hold, page;
+static int visible, holdBefore;   /* visible: shown to screenshots (the view freezes meanwhile, so the lens never reads itself) */                   /* page 0 values, 1 histogram, 2 vectorscope */
 typedef struct { int x, y; float r; BYTE rgb[3]; float L, a, b, mH, mV, mC; char *extra; } Sample;   /* extra: the page's data, JSON */
 /* the rendered housing (blender/render_housing.py): BGRA premultiplied at the window's size; NULL = draw it in code */
 static BYTE *hUp, *hDown, *hLed, *hGlass;
@@ -332,7 +333,7 @@ static void render(void) {
     text(fHud, RGB(40, 0, 0), cx + 1, cy + rl - U(26) + 1, l1, DT_CENTER); text(fHud, RGB(255, 52, 36), cx, cy + rl - U(26), l1, DT_CENTER);
     if (radius < 1) sprintf(l2, "1 px  \xC3\x97%.0f", zoom); else sprintf(l2, "r%.0f  \xC3\x97%.0f", radius, zoom);
     text(fHud, RGB(40, 0, 0), cx - rl + U(30) + 1, cy - U(16) + 1, l2, DT_LEFT); text(fHud, RGB(255, 52, 36), cx - rl + U(30), cy - U(16), l2, DT_LEFT);
-    if (hold) { text(fHud, RGB(255, 52, 36), cx, cy - rl + U(16), "HOLD", DT_CENTER); }
+    if (hold) { text(fHud, RGB(255, 52, 36), cx, cy - rl + U(16), visible ? "HOLD \xC2\xB7 IN SCREENSHOTS" : "HOLD", DT_CENTER); }
     { int x0 = scr.left + U(4), y0 = scr.top + U(2.5f), sw = U(14);
       COLORREF lcd = RGB(190, 232, 214), dim = RGB(110, 160, 145);
       if (page == 0) {   /* two columns on top (chip + notation | hex + RGB), then two full rows */
@@ -528,6 +529,50 @@ static LRESULT CALLBACK mouse_ll(int code, WPARAM wp, LPARAM lp) {   /* wheel ev
     }
     return CallNextHookEx(mouseHook, code, wp, lp);
 }
+/* Screenshots: the scope hides itself from screen capture so its lens reads what's beneath it, not itself; that also hides
+   it from screenshots. "Show in screenshots" lifts the exclusion and freezes the view meanwhile (the lens keeps the last
+   clean capture); turning it off goes back to live. */
+static void set_visible(int on) {
+    if (on == visible) return;
+    visible = on;
+    if (on) { holdBefore = hold; hold = 1; SetWindowDisplayAffinity(hwnd, WDA_NONE); }
+    else { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE); hold = holdBefore; }
+}
+enum { M_HOLD = 1, M_LOG, M_COPY, M_PAGE0, M_PAGE1, M_PAGE2, M_PAGE3, M_ZOOMIN, M_ZOOMOUT, M_SHOT, M_SUBMIT, M_CLOSE };
+static void wheel(int delta, int ctrl, int shift);
+static void context_menu(HWND h) {
+    HMENU m = CreatePopupMenu(), pg = CreatePopupMenu(); POINT pt; int cmd;
+    static const wchar_t *PAGES[4] = { L"&Values", L"L* &histogram", L"a*b* v&ectorscope", L"L* va&riogram" };
+    int i;
+    AppendMenuW(m, MF_STRING | (hold ? MF_CHECKED : 0) | (visible ? MF_GRAYED : 0), M_HOLD, L"&Hold the image\tH");
+    AppendMenuW(m, MF_STRING, M_LOG, L"&Log this sample\tSpace");
+    AppendMenuW(m, MF_STRING, M_COPY, L"&Copy this sample\tC");
+    for (i = 0; i < 4; i++) AppendMenuW(pg, MF_STRING | (page == i ? MF_CHECKED : 0), M_PAGE0 + i, PAGES[i]);
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)pg, L"Screen &page");
+    AppendMenuW(m, MF_STRING, M_ZOOMIN, L"Magnify &more\tCtrl+wheel");
+    AppendMenuW(m, MF_STRING, M_ZOOMOUT, L"Magnify l&ess\tCtrl+wheel");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING | (visible ? MF_CHECKED : 0), M_SHOT, L"&Show in screenshots (freezes the view)\tS");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, M_SUBMIT, nLogged ? L"Su&bmit the log\tEnter" : L"Su&bmit (nothing logged yet)\tEnter");
+    AppendMenuW(m, MF_STRING, M_CLOSE, L"Cl&ose\tEsc");
+    GetCursorPos(&pt); SetForegroundWindow(h);
+    cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, NULL);
+    DestroyMenu(m);
+    switch (cmd) {
+    case M_HOLD: hold = !hold; break;
+    case M_LOG: log_sample(); break;
+    case M_COPY: copy_current(); break;
+    case M_PAGE0: case M_PAGE1: case M_PAGE2: case M_PAGE3: page = cmd - M_PAGE0; break;
+    case M_ZOOMIN: wheel(120, 1, 0); return;
+    case M_ZOOMOUT: wheel(-120, 1, 0); return;
+    case M_SHOT: set_visible(!visible); break;
+    case M_SUBMIT: finish(); return;
+    case M_CLOSE: DestroyWindow(h); return;
+    default: return;
+    }
+    if (IsWindow(h)) { sample_now(); render(); }
+}
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
     case WM_NCHITTEST: {
@@ -545,17 +590,20 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (b < 0) return 0;
         pressed = -1; ReleaseCapture();
         if (hit_btn(x, y) == b) {
-            if (b == 0) hold = !hold; else if (b == 1) log_sample(); else if (b == 3) page = (page + 1) % 4;
+            if (b == 0) { if (!visible) hold = !hold; } else if (b == 1) log_sample(); else if (b == 3) page = (page + 1) % 4;
             else if (b == 2) copy_current();
             else if (b == 4) { DestroyWindow(h); return 0; }
         }
         render(); return 0; }
     case WM_MOUSEWHEEL: wheel(GET_WHEEL_DELTA_WPARAM(wp), GET_KEYSTATE_WPARAM(wp) & MK_CONTROL, GET_KEYSTATE_WPARAM(wp) & MK_SHIFT); return 0;
+    case WM_RBUTTONUP: case WM_NCRBUTTONUP: context_menu(h); return 0;
+    case WM_CONTEXTMENU: return 0;   /* shown on the button-up above */
     case WM_KEYDOWN: {
         RECT r; GetWindowRect(h, &r);
         if (wp == VK_ESCAPE) DestroyWindow(h);
         else if (wp == VK_RETURN) finish();
-        else if (wp == 'H') hold = !hold;
+        else if (wp == 'H') { if (!visible) hold = !hold; }
+        else if (wp == 'S') set_visible(!visible);
         else if (wp == 'C') copy_current();
         else if (wp == 'M' || wp == VK_TAB) page = (page + 1) % 4;
         else if (wp == VK_SPACE) log_sample();

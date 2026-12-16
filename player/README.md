@@ -222,6 +222,10 @@ capture, so it never reads itself).
   (FFT, Marcotte 1996): dots against lag with the sill, a variogram map, sill / practical range / anisotropy.
 - **HOLD** (H) freezes the image; the ring, magnification and pages still work on the frozen view. **LOG** (click the lens,
   Space) records a sample with the data of the current page. **COPY** (C) copies the current sample, page data included.
+- **Right-click** for the menu: hold, log, copy, the screen page, magnification, submit, close, and **Show in screenshots**
+  (S). The scope normally hides itself from screen capture, because its lens reads the screen beneath it and would
+  otherwise read itself; that hides it from your screenshots too. The toggle lifts that and freezes the view meanwhile
+  (the lens keeps its last clean reading).
 - **Enter** submits the log, **Esc** or **×** closes. Chip comes back.
 
 The pipe reply:
