@@ -15,12 +15,16 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <shellapi.h>
+#define COBJMACROS
+#include <wincodec.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "windowscodecs.lib")
+#pragma comment(lib, "ole32.lib")
 
 #define PI 3.14159265f
 #ifndef WDA_EXCLUDEFROMCAPTURE
@@ -43,10 +47,13 @@ static HFONT fSmall, fBig, fHud, fBtn; static int btnTextH;
 static float radius = 4, zoom = 4;      /* sampled radius (screen px), magnification */
 static int hold, page;                   /* page 0 values, 1 histogram, 2 vectorscope */
 typedef struct { int x, y; float r; BYTE rgb[3]; float L, a, b, mH, mV, mC; } Sample;
+/* the rendered housing (blender/render_housing.py): BGRA premultiplied at the window's size; NULL = draw it in code */
+static BYTE *hUp, *hDown, *hLed, *hGlass;
+static int pressed = -1;   /* the key held down, shown pressed */
 static Sample cur; static Sample logged[256]; static int nLogged;
 static float histL[32], vsA[512], vsB[512]; static int nVs; static float sdL;
 static float lin8[256];
-static wchar_t shotPath[MAX_PATH];   /* --shot: write one rendered frame (BGRA, premultiplied) and exit */
+static wchar_t shotPath[MAX_PATH], layoutPath[MAX_PATH];   /* --layout: the geometry at 4 px/unit, for the Blender housing */   /* --shot: write one rendered frame (BGRA, premultiplied) and exit */
 
 /* ---------------------------------------------------------------- colour */
 static float s2l(float c) { return c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f); }
@@ -160,6 +167,33 @@ static void text(HFONT f, COLORREF c, int x, int y, const char *s, UINT align) {
     DrawTextW(memDC, w, -1, &r, DT_NOCLIP | DT_SINGLELINE | align);
 }
 
+static BYTE *load_layer(const wchar_t *name) {   /* housing/<name>, beside the exe or one level up, scaled to W x H */
+    static IWICImagingFactory *wic; wchar_t p[MAX_PATH], *q; IWICBitmapDecoder *dec = NULL; IWICBitmapFrameDecode *fr = NULL;
+    IWICFormatConverter *cv = NULL; IWICBitmapScaler *scl = NULL; BYTE *out = NULL; int tries;
+    if (!wic) { CoInitialize(NULL); if (FAILED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void **)&wic))) return NULL; }
+    for (tries = 0; tries < 2 && !dec; tries++) {
+        GetModuleFileNameW(NULL, p, MAX_PATH); if ((q = wcsrchr(p, L'\\')) != NULL) q[1] = 0;
+        wcscat(p, tries ? L"..\\housing\\" : L"housing\\"); wcscat(p, name);
+        IWICImagingFactory_CreateDecoderFromFilename(wic, p, NULL, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec);
+    }
+    if (!dec) return NULL;
+    if (SUCCEEDED(IWICBitmapDecoder_GetFrame(dec, 0, &fr)) && SUCCEEDED(IWICImagingFactory_CreateFormatConverter(wic, &cv)) &&
+        SUCCEEDED(IWICFormatConverter_Initialize(cv, (IWICBitmapSource *)fr, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, NULL, 0, WICBitmapPaletteTypeCustom)) &&
+        SUCCEEDED(IWICImagingFactory_CreateBitmapScaler(wic, &scl)) &&
+        SUCCEEDED(IWICBitmapScaler_Initialize(scl, (IWICBitmapSource *)cv, W, H, WICBitmapInterpolationModeHighQualityCubic))) {
+        out = (BYTE *)malloc((size_t)W * H * 4);
+        if (FAILED(IWICBitmapScaler_CopyPixels(scl, NULL, W * 4, W * H * 4, out))) { free(out); out = NULL; }
+    }
+    if (scl) IWICBitmapScaler_Release(scl); if (cv) IWICFormatConverter_Release(cv); if (fr) IWICBitmapFrameDecode_Release(fr); IWICBitmapDecoder_Release(dec);
+    return out;
+}
+static void load_housing(void) {
+    free(hUp); free(hDown); free(hLed); free(hGlass);
+    hUp = load_layer(L"housing_up.png"); hDown = load_layer(L"housing_down.png"); hLed = load_layer(L"housing_led.png"); hGlass = load_layer(L"glass.png");
+    if (!hUp || !hDown || !hLed) { free(hUp); free(hDown); free(hLed); free(hGlass); hUp = hDown = hLed = hGlass = NULL; }
+}
+static int in_key(int k, int x, int y) { int m = U(3); return k >= 0 && x >= btn[k].left - m && x < btn[k].right + m && y >= btn[k].top - m && y < btn[k].bottom + m; }
+
 static void render(void) {
     int x, y, half = 0, i;
     char l1[96], l2[96], chip[48], prec[48];
@@ -176,6 +210,7 @@ static void render(void) {
             r = p[2] / 255.f; g = p[1] / 255.f; b = p[0] / 255.f;
             { float e = d / rl; float v = 1 - 0.35f * e * e * e * e; r *= v; g *= v; b *= v; }   /* a touch of vignette */
             put(x, y, r, g, b);
+        } else if (hUp) { /* the rendered housing covers it */
         } else if (d <= rc) {   /* the rubber eyecup round the lens */
             float t = (d - rl) / (rc - rl), nx = (fx - cx) / d, ny = (fy - cy) / d, l = (nx * lx + ny * ly) * (t < 0.5f ? -1.f : 1.f);
             float v = 0.10f + 0.07f * l * (1 - fabsf(t - 0.5f) * 2) + hash2(x, y) * 0.025f;
@@ -196,7 +231,7 @@ static void render(void) {
         else if (d < U(2)) put(x, y, 0.08f, 0.08f, 0.09f);
     }
     /* buttons */
-    for (i = 0; i < 5; i++) { RECT b = btn[i]; int lit = (i == 0 && hold);
+    if (!hUp) for (i = 0; i < 5; i++) { RECT b = btn[i]; int lit = (i == 0 && hold);
         for (y = b.top; y < b.bottom; y++) for (x = b.left; x < b.right; x++) {
             float d = rrect_d(x + 0.5f, y + 0.5f, (float)b.left, (float)b.top, (float)b.right, (float)b.bottom, (float)U(4));
             if (d < 0) { float t = (float)(y - b.top) / (b.bottom - b.top), v = 0.36f + 0.16f * (1 - t) + (d > -U(1.5f) ? (t < 0.5f ? 0.12f : -0.12f) : 0);
@@ -220,7 +255,7 @@ static void render(void) {
     if (radius < 1) sprintf(l2, "1 px  \xC3\x97%.0f", zoom); else sprintf(l2, "r%.0f  \xC3\x97%.0f", radius, zoom);
     text(fHud, RGB(40, 0, 0), cx - rl + U(30) + 1, cy - U(16) + 1, l2, DT_LEFT); text(fHud, RGB(255, 52, 36), cx - rl + U(30), cy - U(16), l2, DT_LEFT);
     if (hold) { text(fHud, RGB(255, 52, 36), cx, cy - rl + U(16), "HOLD", DT_CENTER); }
-    { int x0 = scr.left + U(4), y0 = scr.top + U(3), sw = U(14);
+    { int x0 = scr.left + U(4), y0 = scr.top + U(2.5f), sw = U(14);
       COLORREF lcd = RGB(190, 232, 214), dim = RGB(110, 160, 145);
       if (page == 0) {   /* two columns on top (chip + notation | hex + RGB), then two full rows */
           int rx = scr.right - U(4), sw2 = U(22), tx = x0 + sw2 + U(4);
@@ -233,8 +268,8 @@ static void render(void) {
           sprintf(l2, "RGB %d %d %d", cur.rgb[0], cur.rgb[1], cur.rgb[2]); text(fSmall, lcd, rx, y0 + U(13), l2, DT_RIGHT);
           sprintf(l2, "Lab %.0f %+.0f %+.0f   LCh %.0f %.0f %.0f\xC2\xB0", cur.L, cur.a, cur.b, cur.L, Lc, Lh); text(fSmall, lcd, x0, y0 + U(24), l2, DT_LEFT);
           text(fSmall, dim, rx, y0 + U(24), sdL < 2 ? "uniform" : sdL < 6 ? "mottled" : "speckled", DT_RIGHT);
-          text(fSmall, dim, x0, y0 + U(32.5f), "name \xE2\x80\x94   HLC \xE2\x80\x94   Freetone \xE2\x80\x94", DT_LEFT);
-          sprintf(l2, "log %d", nLogged); text(fSmall, dim, rx, y0 + U(32.5f), l2, DT_RIGHT);
+          text(fSmall, dim, x0, y0 + U(31.5f), "name \xE2\x80\x94   HLC \xE2\x80\x94   Freetone \xE2\x80\x94", DT_LEFT);
+          sprintf(l2, "log %d", nLogged); text(fSmall, dim, rx, y0 + U(31.5f), l2, DT_RIGHT);
       } else if (page == 1) {   /* lightness histogram of the sampled area */
           float mx = 1; int bw = (scr.right - scr.left - U(8)) / 32, hb = U(27);
           for (i = 0; i < 32; i++) if (histL[i] > mx) mx = histL[i];
@@ -248,8 +283,19 @@ static void render(void) {
           for (k = 0; k < nVs; k++) { int vx = ccx + (int)(vsA[k] / 80 * rr), vy = ccy - (int)(vsB[k] / 80 * rr); SetPixel(memDC, vx, vy, lcd); SetPixel(memDC, vx + 1, vy, lcd); }
           text(fSmall, dim, scr.left + U(4), scr.bottom - U(11), "a*b*", DT_LEFT);
       } }
-    for (i = 0; i < 5; i++) text(fBtn, RGB(245, 230, 160), (btn[i].left + btn[i].right) / 2, (btn[i].top + btn[i].bottom) / 2 - btnTextH / 2, BTN[i], DT_CENTER);
+    if (!hUp) for (i = 0; i < 5; i++) text(fBtn, RGB(245, 230, 160), (btn[i].left + btn[i].right) / 2, (btn[i].top + btn[i].bottom) / 2 - btnTextH / 2, BTN[i], DT_CENTER);
     GdiFlush();
+    if (hUp) {   /* composite: the live view and screen under the rendered housing, the glass's reflections over it */
+        for (y = 0; y < H; y++) for (x = 0; x < W; x++) {
+            BYTE *p = px + 4 * (y * W + x), *hs; size_t o = 4 * ((size_t)y * W + x); float la, ha, r, g, b, a;
+            int hole = hypotf(x + 0.5f - cx, y + 0.5f - cy) <= rl + 1 || (x >= scr.left && x < scr.right && y >= scr.top && y < scr.bottom);
+            hs = (pressed >= 0 && in_key(pressed, x, y)) ? hDown : (hold && in_key(0, x, y)) ? hLed : hUp;
+            la = hole ? 1.f : 0.f; ha = hs[o + 3] / 255.f;
+            r = hs[o + 2] + (1 - ha) * p[2] * la; g = hs[o + 1] + (1 - ha) * p[1] * la; b = hs[o] + (1 - ha) * p[0] * la; a = ha * 255 + (1 - ha) * la * 255;
+            if (hGlass) { float ga = hGlass[o + 3] / 255.f; r = hGlass[o + 2] + (1 - ga) * r; g = hGlass[o + 1] + (1 - ga) * g; b = hGlass[o] + (1 - ga) * b; a = hGlass[o + 3] + (1 - ga) * a; }
+            p[0] = (BYTE)(b > 255 ? 255 : b); p[1] = (BYTE)(g > 255 ? 255 : g); p[2] = (BYTE)(r > 255 ? 255 : r); p[3] = (BYTE)(a > 255 ? 255 : a);
+        }
+    } else
     /* alpha from the shape, then premultiply */
     for (y = 0; y < H; y++) for (x = 0; x < W; x++) {
         float d = shape_d(x + 0.5f, y + 0.5f), a = d < -0.5f ? 1 : d > 0.5f ? 0 : 0.5f - d; BYTE *p = px + 4 * (y * W + x);
@@ -287,6 +333,7 @@ static void layout(void) {
                 if (e.cx > (btn[k].right - btn[k].left) - U(5)) ok = 0; btnTextH = e.cy; }
             if (ok) break; DeleteObject(fBtn); }
     }
+    load_housing();
 }
 
 static int hit_btn(int x, int y) { int i; for (i = 0; i < 5; i++) { POINT p = { x, y }; if (PtInRect(&btn[i], p)) return i; } return -1; }
@@ -343,9 +390,18 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONDOWN: {
         int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp), b = hit_btn(x, y);
         SetForegroundWindow(h);   /* a click gives it the keyboard (H, C, Tab, arrows, Enter, Esc) */
-        if (b == 0) hold = !hold; else if (b == 1) log_sample(); else if (b == 3) page = (page + 1) % 3; else if (b == 4) DestroyWindow(h);
-        else if (b == 2) { char one[400]; sample_json(one, &cur); copy_text(one); }
+        if (b >= 0) { pressed = b; SetCapture(h); }   /* a key: it goes down now, acts when released over it */
         else if (hypotf((float)(x - cx), (float)(y - cy)) <= rl) log_sample();
+        render(); return 0; }
+    case WM_LBUTTONUP: {
+        int b = pressed, x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        if (b < 0) return 0;
+        pressed = -1; ReleaseCapture();
+        if (hit_btn(x, y) == b) {
+            if (b == 0) hold = !hold; else if (b == 1) log_sample(); else if (b == 3) page = (page + 1) % 3;
+            else if (b == 2) { char one[400]; sample_json(one, &cur); copy_text(one); }
+            else if (b == 4) { DestroyWindow(h); return 0; }
+        }
         render(); return 0; }
     case WM_MOUSEWHEEL: wheel(GET_WHEEL_DELTA_WPARAM(wp), GET_KEYSTATE_WPARAM(wp) & MK_CONTROL, GET_KEYSTATE_WPARAM(wp) & MK_SHIFT); return 0;
     case WM_KEYDOWN: {
@@ -371,12 +427,20 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, PWSTR cmd, int show) {
     WNDCLASSW wc = { 0 }; MSG msg; RECT wa; int argc, i; LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     for (i = 1; i < argc; i++) { if (!wcscmp(argv[i], L"--scale") && i + 1 < argc) userScale = (float)_wtof(argv[++i]);
-        else if (!wcscmp(argv[i], L"--shot") && i + 1 < argc) wcsncpy(shotPath, argv[++i], MAX_PATH - 1); }
+        else if (!wcscmp(argv[i], L"--shot") && i + 1 < argc) wcsncpy(shotPath, argv[++i], MAX_PATH - 1);
+        else if (!wcscmp(argv[i], L"--layout") && i + 1 < argc) wcsncpy(layoutPath, argv[++i], MAX_PATH - 1); }
     { HMODULE u = GetModuleHandleW(L"user32.dll"); typedef BOOL (WINAPI *F)(HANDLE); F f = (F)GetProcAddress(u, "SetProcessDpiAwarenessContext");
       if (f) f((HANDLE)-4); }   /* per-monitor v2: the capture and the window are in real pixels */
     for (i = 0; i < 256; i++) lin8[i] = s2l(i / 255.f);
     load_lut();
     { HDC s = GetDC(NULL); K = GetDeviceCaps(s, LOGPIXELSX) / 96.f * userScale; ReleaseDC(NULL, s); }
+    if (layoutPath[0]) {   /* the housing is rendered at 4 px per unit; blender/render_housing.py reads this */
+        FILE *f = _wfopen(layoutPath, L"wb"); K = 4; layout();
+        if (f) { fprintf(f, "{\"px_per_unit\":4,\"W\":%d,\"H\":%d,\"cx\":%d,\"cy\":%d,\"rl\":%d,\"rc\":%d,\"corner\":%d,\"screen\":[%ld,%ld,%ld,%ld],\"keys\":[",
+                         W, H, cx, cy, rl, rc, U(18), scr.left, scr.top, scr.right, scr.bottom);
+                 for (i = 0; i < 5; i++) fprintf(f, "%s{\"label\":\"%s\",\"rect\":[%ld,%ld,%ld,%ld]}", i ? "," : "", i == 4 ? "\\u00d7" : BTN[i], btn[i].left, btn[i].top, btn[i].right, btn[i].bottom);
+                 fprintf(f, "]}\n"); fclose(f); }
+        return 0; }
     layout();
     wc.lpfnWndProc = wndproc; wc.hInstance = hi; wc.lpszClassName = L"ChipScope"; wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_CROSS);
     RegisterClassW(&wc);
