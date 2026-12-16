@@ -168,11 +168,11 @@ static void variogram(const float *Z, const unsigned char *M, int side) {   /* s
 static void sample_now(void) {
     RECT wr; int sx, sy, need, half, x, y, n = 0; double sr = 0, sg = 0, sb = 0; HDC sdc; float Ls[4096]; int nL = 0;
     GetWindowRect(hwnd, &wr); sx = wr.left + cx; sy = wr.top + cy;
-    need = (int)ceilf(rl / zoom) * 2 + 4; if (need < (int)(radius * 2 + 4)) need = (int)(radius * 2 + 4);
-    if (need > capN) need = capN;
-    half = need / 2;
-    sdc = GetDC(NULL); BitBlt(capDC, 0, 0, need, need, sdc, sx - half, sy - half, SRCCOPY | CAPTUREBLT); ReleaseDC(NULL, sdc);
-    GdiFlush();
+    need = capN; half = capN / 2;   /* always the largest area the lens can show (1x), so a held image still serves any zoom or radius */
+    if (!hold) {   /* HOLD freezes the image: no new capture, but the analysis below runs on the frozen one */
+        sdc = GetDC(NULL); BitBlt(capDC, 0, 0, need, need, sdc, sx - half, sy - half, SRCCOPY | CAPTUREBLT); ReleaseDC(NULL, sdc);
+        GdiFlush(); }
+    else { RECT r0 = wr; (void)r0; sx = cur.x; sy = cur.y; }   /* the held sample keeps the position it was taken at */
     memset(histL, 0, sizeof histL); nVs = 0;
     for (y = -(int)radius; y <= (int)radius; y++) for (x = -(int)radius; x <= (int)radius; x++) {
         BYTE *p; float L, A, B;
@@ -267,7 +267,7 @@ static void render(void) {
     char l1[96], l2[96], chip[48], prec[48];
     float lx = -0.6f, ly = -0.8f;   /* light from the top left */
     RECT wr; GetWindowRect(hwnd, &wr);
-    half = ((int)ceilf(rl / zoom) * 2 + 4); if (half < (int)(radius * 2 + 4)) half = (int)(radius * 2 + 4); if (half > capN) half = capN; half /= 2;
+    half = capN / 2;
     /* body */
     for (y = 0; y < H; y++) for (x = 0; x < W; x++) {
         float fx = x + 0.5f, fy = y + 0.5f, d = hypotf(fx - cx, fy - cy), r, g, b;
@@ -493,7 +493,7 @@ static void wheel(int delta, int ctrl, int shift) {   /* over the lens or anywhe
     else if (up) radius = radius < 1 ? 1 : radius * 1.25f;
     else radius = radius < 1.25f ? 0 : radius * 0.8f;   /* down to a single pixel */
     if (radius < 0) radius = 0; if (radius > max_radius()) radius = max_radius();
-    if (!hold) sample_now(); render();
+    sample_now(); render();
 }
 static HHOOK mouseHook;
 static LRESULT CALLBACK mouse_ll(int code, WPARAM wp, LPARAM lp) {   /* wheel events reach an unfocused popup unreliably: take them here */
@@ -540,7 +540,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         else if (wp == VK_LEFT || wp == VK_RIGHT || wp == VK_UP || wp == VK_DOWN) {
             int dx = wp == VK_LEFT ? -1 : wp == VK_RIGHT ? 1 : 0, dy = wp == VK_UP ? -1 : wp == VK_DOWN ? 1 : 0;
             SetWindowPos(h, NULL, r.left + dx, r.top + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); }
-        if (IsWindow(h)) { if (!hold) sample_now(); render(); }
+        if (IsWindow(h)) { sample_now(); render(); }
         return 0; }
     case WM_TIMER: if (!hold) { sample_now(); render(); } return 0;
     case WM_DPICHANGED: K = HIWORD(wp) / 96.f * userScale; layout(); { RECT *r = (RECT *)lp; SetWindowPos(h, NULL, r->left, r->top, W, H, SWP_NOZORDER | SWP_NOACTIVATE); } render(); return 0;
