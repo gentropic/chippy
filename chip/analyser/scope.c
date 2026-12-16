@@ -106,6 +106,64 @@ static void munsell_text(float h, float V, float C, char *chip, char *precise) {
     else sprintf(chip, "%.0f%s %.0f/%.0f", s2, FAM[fam], roundf(V), c2);
 }
 
+/* ---------------------------------------------------------------- the variogram (page 3), by FFT (Marcotte 1996)
+ * For values Z inside a mask m (the sampled circle), with corr(a, b)(h) = sum_x a(x) b(x + h):
+ *   N(h) = corr(m, m)   2 N(h) gamma(h) = corr(m, Z^2 m) + corr(Z^2 m, m) - 2 corr(Z m, Z m)
+ * Five N x N FFTs (three forward, two inverse); N is the next power of two >= 2 x the window. */
+#define VG_MAXL 127
+static float *fre[5], *fim[5]; static int fN;
+static float vgOmni[VG_MAXL + 1], vgMap[(2 * VG_MAXL + 1) * (2 * VG_MAXL + 1)], vgSill, vgRange, vgRatio, vgDir; static int vgL, vgOk;
+static void fft1(float *re, float *im, int n, int stride, int inv) {
+    int i, j, k, len;
+    for (i = 1, j = 0; i < n; i++) { int bit = n >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit;
+        if (i < j) { float t = re[i * stride]; re[i * stride] = re[j * stride]; re[j * stride] = t; t = im[i * stride]; im[i * stride] = im[j * stride]; im[j * stride] = t; } }
+    for (len = 2; len <= n; len <<= 1) {
+        float ang = 2 * PI / len * (inv ? 1 : -1), wr = cosf(ang), wi = sinf(ang);
+        for (i = 0; i < n; i += len) { float cr = 1, ci = 0;
+            for (k = 0; k < len / 2; k++) {
+                int a = (i + k) * stride, b = (i + k + len / 2) * stride;
+                float xr = re[b] * cr - im[b] * ci, xi = re[b] * ci + im[b] * cr, t;
+                re[b] = re[a] - xr; im[b] = im[a] - xi; re[a] += xr; im[a] += xi;
+                t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t; } } }
+}
+static void fft2(float *re, float *im, int n, int inv) {
+    int i; for (i = 0; i < n; i++) fft1(re + i * n, im + i * n, n, 1, inv); for (i = 0; i < n; i++) fft1(re + i, im + i, n, n, inv);
+}
+static void variogram(const float *Z, const unsigned char *M, int side) {   /* side x side window, centred; Z = L*, M = mask */
+    int n = 1, i, x, y, L = side / 2; double sum = 0, sum2 = 0, cnt = 0;
+    while (n < 2 * side) n <<= 1;
+    if (n != fN) { for (i = 0; i < 5; i++) { free(fre[i]); free(fim[i]); fre[i] = (float *)malloc(sizeof(float) * n * n); fim[i] = (float *)malloc(sizeof(float) * n * n); } fN = n; }
+    for (i = 0; i < 3; i++) { memset(fre[i], 0, sizeof(float) * n * n); memset(fim[i], 0, sizeof(float) * n * n); }
+    for (y = 0; y < side; y++) for (x = 0; x < side; x++) if (M[y * side + x]) {
+        float z = Z[y * side + x]; fre[0][y * n + x] = 1; fre[1][y * n + x] = z; fre[2][y * n + x] = z * z; sum += z; sum2 += z * z; cnt++; }
+    if (cnt < 9) { vgOk = 0; return; }
+    for (i = 0; i < 3; i++) fft2(fre[i], fim[i], n, 0);
+    for (i = 0; i < n * n; i++) {   /* [3] = conj(Fm) Fz2m + conj(Fz2m) Fm - 2 |Fzm|^2 ; [4] = |Fm|^2 */
+        float mr = fre[0][i], mi = fim[0][i], zr = fre[1][i], zi = fim[1][i], qr = fre[2][i], qi = fim[2][i];
+        fre[3][i] = 2 * (mr * qr + mi * qi) - 2 * (zr * zr + zi * zi); fim[3][i] = 0;
+        fre[4][i] = mr * mr + mi * mi; fim[4][i] = 0; }
+    fft2(fre[3], fim[3], n, 1); fft2(fre[4], fim[4], n, 1);
+    vgL = L > VG_MAXL ? VG_MAXL : L;
+    { double om[VG_MAXL + 1] = { 0 }, on[VG_MAXL + 1] = { 0 }; int dx, dy, W2 = 2 * vgL + 1;
+      for (dy = -vgL; dy <= vgL; dy++) for (dx = -vgL; dx <= vgL; dx++) {
+          int ix = (dx + n) % n, iy = (dy + n) % n; float np_ = fre[4][iy * n + ix] / (n * n), g = 0; int r;
+          if (np_ > 20) g = fre[3][iy * n + ix] / (n * n) / (2 * np_); else np_ = 0;
+          vgMap[(dy + vgL) * W2 + (dx + vgL)] = np_ > 0 ? g : -1;
+          r = (int)lroundf(hypotf((float)dx, (float)dy));
+          if (np_ > 0 && r >= 1 && r <= vgL) { om[r] += g * np_; on[r] += np_; } }
+      vgSill = (float)(sum2 / cnt - (sum / cnt) * (sum / cnt));
+      for (i = 0; i <= vgL; i++) vgOmni[i] = on[i] > 0 ? (float)(om[i] / on[i]) : -1;
+      vgRange = -1; for (i = 1; i <= vgL; i++) if (vgOmni[i] >= 0.95f * vgSill) { vgRange = (float)i; break; }
+      /* anisotropy: the lag where each direction first reaches 95% of the sill; ratio of the longest to the shortest */
+      { float best = 0, worst = 1e9f, bestA = 0; int a;
+        for (a = 0; a < 180; a += 10) { float ca = cosf(a * PI / 180), sa = sinf(a * PI / 180), rr = (float)vgL; int t;
+            for (t = 1; t <= vgL; t++) { int ddx = (int)lroundf(ca * t), ddy = -(int)lroundf(sa * t); float g = vgMap[(ddy + vgL) * W2 + (ddx + vgL)];
+                if (g >= 0.95f * vgSill) { rr = (float)t; break; } }
+            if (rr > best) { best = rr; bestA = (float)a; } if (rr < worst) worst = rr; }
+        vgRatio = worst > 0 ? best / worst : 1; vgDir = bestA; } }
+    vgOk = 1;
+}
+
 /* ---------------------------------------------------------------- capture + sample */
 static void sample_now(void) {
     RECT wr; int sx, sy, need, half, x, y, n = 0; double sr = 0, sg = 0, sb = 0; HDC sdc; float Ls[4096]; int nL = 0;
@@ -132,6 +190,16 @@ static void sample_now(void) {
     cur.rgb[0] = (BYTE)lroundf(l2s((float)sr) * 255); cur.rgb[1] = (BYTE)lroundf(l2s((float)sg) * 255); cur.rgb[2] = (BYTE)lroundf(l2s((float)sb) * 255);
     lin_to_lab((float)sr, (float)sg, (float)sb, &cur.L, &cur.a, &cur.b);
     munsell(cur.rgb[0] / 255.f, cur.rgb[1] / 255.f, cur.rgb[2] / 255.f, &cur.mH, &cur.mV, &cur.mC);
+    if (page == 3) {   /* the variogram of L* inside the ring (the window is capped at 2 x VG_MAXL + 1 px) */
+        int R = (int)radius > VG_MAXL ? VG_MAXL : (int)radius, side = 2 * R + 1, xx, yy;
+        static float Z[(2 * VG_MAXL + 1) * (2 * VG_MAXL + 1)]; static unsigned char Mk[(2 * VG_MAXL + 1) * (2 * VG_MAXL + 1)];
+        if (R >= 3) {
+            for (yy = 0; yy < side; yy++) for (xx = 0; xx < side; xx++) {
+                int dx = xx - R, dy = yy - R; BYTE *q = cap + 4 * ((half + dy) * capN + (half + dx)); float Y = 0.2126f * lin8[q[2]] + 0.7152f * lin8[q[1]] + 0.0722f * lin8[q[0]];
+                Mk[yy * side + xx] = dx * dx + dy * dy <= radius * radius + 0.5f; Z[yy * side + xx] = 116 * labf(Y) - 16; }
+            variogram(Z, Mk, side);
+        } else vgOk = 0;
+    }
     { double m = 0, v = 0; int i; for (i = 0; i < nL; i++) m += Ls[i]; m /= nL ? nL : 1; for (i = 0; i < nL; i++) v += (Ls[i] - m) * (Ls[i] - m); sdL = nL ? (float)sqrt(v / nL) : 0; }
 }
 
@@ -245,6 +313,7 @@ static void render(void) {
         int hz = (int)ceilf(zoom / 2) + 1, k; if (hz < 2) hz = 2;
         for (k = -hz; k <= hz; k++) { blend(cx + k, cy - hz, R, G, B, 0.95f); blend(cx + k, cy + hz, R, G, B, 0.95f); blend(cx - hz, cy + k, R, G, B, 0.95f); blend(cx + hz, cy + k, R, G, B, 0.95f); }
       } else { float rr = radius * zoom; int n = (int)(rr * 2 * PI), k;
+        if (rr > rl - 1) rr = (float)(rl - 1);   /* never outside the lens */
         for (k = 0; k < n; k++) { float a = (float)k / n * 2 * PI; if ((k / U(4)) % 2) continue; blend(cx + (int)lroundf(cosf(a) * rr), cy + (int)lroundf(sinf(a) * rr), R, G, B, 0.95f); } }
       blend(cx, cy, R, G, B, 1); }
     GdiFlush();
@@ -276,6 +345,32 @@ static void render(void) {
           for (i = 0; i < 32; i++) { int h = (int)(histL[i] / mx * hb); RECT r = { x0 + i * bw, y0 + U(28) - h, x0 + i * bw + bw - 1, y0 + U(28) };
               HBRUSH br = CreateSolidBrush(lcd); FillRect(memDC, &r, br); DeleteObject(br); }
           text(fSmall, dim, x0, y0 + U(30), "L* histogram", DT_LEFT);
+      } else if (page == 3) {   /* the variogram of L*: dots against lag, the sill dashed; a variogram map on the right */
+          int mapS = scr.bottom - scr.top - U(6), mx0 = scr.right - U(4) - mapS, my0 = scr.top + U(3);
+          int px0 = x0 + U(2), py1 = scr.bottom - U(13), pw = mx0 - U(6) - px0, ph = py1 - (scr.top + U(4)), k;
+          if (!vgOk) text(fSmall, dim, x0, y0 + U(12), "variogram: widen the ring (r \xE2\x89\xA5 3 px)", DT_LEFT);
+          else {
+              float gmax = vgSill * 1.25f; int sy;
+              for (k = 1; k <= vgL; k++) if (vgOmni[k] > gmax) gmax = vgOmni[k];
+              for (k = 0; k <= pw; k++) SetPixel(memDC, px0 + k, py1, dim);   /* axes */
+              for (k = 0; k <= ph; k++) SetPixel(memDC, px0, py1 - k, dim);
+              sy = py1 - (int)(vgSill / gmax * ph); for (k = 0; k <= pw; k += 3) SetPixel(memDC, px0 + k, sy, dim);   /* the sill */
+              for (k = 1; k <= vgL; k++) if (vgOmni[k] >= 0) {   /* Mr Variogram's dots, in the screen's colour */
+                  int dx = px0 + (int)((float)k / vgL * pw), dy = py1 - (int)(vgOmni[k] / gmax * ph), a, b2;
+                  for (a = -1; a <= 1; a++) for (b2 = -1; b2 <= 1; b2++) if (a * a + b2 * b2 < 2 || U(1) > 2) SetPixel(memDC, dx + a, dy + b2, lcd); }
+              {   /* the map: gamma over every offset, dark (low) to bright (high), the centre marked */
+                  int W2 = 2 * vgL + 1, u, v;
+                  for (v = 0; v < mapS; v++) for (u = 0; u < mapS; u++) {
+                      int gx = u * W2 / mapS, gy = v * W2 / mapS; float g = vgMap[gy * W2 + gx], t;
+                      COLORREF c = RGB(20, 30, 32);
+                      if (g >= 0) { t = g / gmax; if (t > 1) t = 1; c = RGB((int)(20 + 200 * t * t), (int)(40 + 200 * t), (int)(45 + 170 * t)); }
+                      SetPixel(memDC, mx0 + u, my0 + v, c); }
+                  for (u = -2; u <= 2; u++) { SetPixel(memDC, mx0 + mapS / 2 + u, my0 + mapS / 2, RGB(255, 60, 40)); SetPixel(memDC, mx0 + mapS / 2, my0 + mapS / 2 + u, RGB(255, 60, 40)); }
+              }
+              if (vgRange > 0) sprintf(l2, "\xCE\xB3 L*  sill %.1f  range %.0f px  aniso %.1f @ %.0f\xC2\xB0", vgSill, vgRange, vgRatio, vgDir);
+              else sprintf(l2, "\xCE\xB3 L*  sill %.1f  range > %d px", vgSill, vgL);
+              text(fSmall, lcd, x0, scr.bottom - U(11.5f), l2, DT_LEFT);
+          }
       } else {   /* vectorscope: the sampled pixels on the a*b* plane */
           int ccx = (scr.left + scr.right) / 2, ccy = (scr.top + scr.bottom) / 2, rr = U(15), k;
           for (k = 0; k < 180; k++) { float a = k / 180.f * 2 * PI; SetPixel(memDC, ccx + (int)(cosf(a) * rr), ccy + (int)(sinf(a) * rr), dim); }
@@ -400,7 +495,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (b < 0) return 0;
         pressed = -1; ReleaseCapture();
         if (hit_btn(x, y) == b) {
-            if (b == 0) hold = !hold; else if (b == 1) log_sample(); else if (b == 3) page = (page + 1) % 3;
+            if (b == 0) hold = !hold; else if (b == 1) log_sample(); else if (b == 3) page = (page + 1) % 4;
             else if (b == 2) { char one[400]; sample_json(one, &cur); copy_text(one); }
             else if (b == 4) { DestroyWindow(h); return 0; }
         }
@@ -412,7 +507,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         else if (wp == VK_RETURN) finish();
         else if (wp == 'H') hold = !hold;
         else if (wp == 'C') { char one[400]; sample_json(one, &cur); copy_text(one); }
-        else if (wp == 'M' || wp == VK_TAB) page = (page + 1) % 3;
+        else if (wp == 'M' || wp == VK_TAB) page = (page + 1) % 4;
         else if (wp == VK_SPACE) log_sample();
         else if (wp == VK_LEFT || wp == VK_RIGHT || wp == VK_UP || wp == VK_DOWN) {
             int dx = wp == VK_LEFT ? -1 : wp == VK_RIGHT ? 1 : 0, dy = wp == VK_UP ? -1 : wp == VK_DOWN ? 1 : 0;
@@ -430,7 +525,9 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, PWSTR cmd, int show) {
     WNDCLASSW wc = { 0 }; MSG msg; RECT wa; int argc, i; LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     for (i = 1; i < argc; i++) { if (!wcscmp(argv[i], L"--scale") && i + 1 < argc) userScale = (float)_wtof(argv[++i]);
         else if (!wcscmp(argv[i], L"--shot") && i + 1 < argc) wcsncpy(shotPath, argv[++i], MAX_PATH - 1);
-        else if (!wcscmp(argv[i], L"--layout") && i + 1 < argc) wcsncpy(layoutPath, argv[++i], MAX_PATH - 1); }
+        else if (!wcscmp(argv[i], L"--layout") && i + 1 < argc) wcsncpy(layoutPath, argv[++i], MAX_PATH - 1);
+        else if (!wcscmp(argv[i], L"--page") && i + 1 < argc) page = _wtoi(argv[++i]) & 3;
+        else if (!wcscmp(argv[i], L"--radius") && i + 1 < argc) radius = (float)_wtof(argv[++i]); }
     { HMODULE u = GetModuleHandleW(L"user32.dll"); typedef BOOL (WINAPI *F)(HANDLE); F f = (F)GetProcAddress(u, "SetProcessDpiAwarenessContext");
       if (f) f((HANDLE)-4); }   /* per-monitor v2: the capture and the window are in real pixels */
     for (i = 0; i < 256; i++) lin8[i] = s2l(i / 255.f);
