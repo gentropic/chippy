@@ -30,7 +30,7 @@
 /* ---------------------------------------------------------------- layout (units; K = pixels per unit) */
 static float K = 1.75f, userScale = 1.0f;
 #define U(v) ((int)lroundf((v) * K))
-static const float RL = 80, CUP = 7, MARG = 14, DSP_H = 50, BTN_H = 19;   /* lens radius, rubber eyecup, body margin, display, keys */
+static const float RL = 80, CUP = 7, MARG = 14, DSP_H = 36, BTN_H = 19;   /* lens radius, rubber eyecup, body margin, display, keys */
 static int W, H, cx, cy, rl, rc, py0;     /* window size, lens centre, lens radius, eyecup outer radius, display top (pixels) */
 static RECT scr, btn[5];
 static const char *BTN[5] = { "HOLD", "LOG", "COPY", "MODE", "\xC3\x97" };
@@ -215,30 +215,31 @@ static void render(void) {
     sprintf(l2, "r%.0f  \xC3\x97%.0f", radius, zoom);
     text(fHud, RGB(40, 0, 0), cx - rl + U(30) + 1, cy - U(16) + 1, l2, DT_LEFT); text(fHud, RGB(255, 52, 36), cx - rl + U(30), cy - U(16), l2, DT_LEFT);
     if (hold) { text(fHud, RGB(255, 52, 36), cx, cy - rl + U(16), "HOLD", DT_CENTER); }
-    { int x0 = scr.left + U(5), y0 = scr.top + U(4), sw = U(23);
+    { int x0 = scr.left + U(4), y0 = scr.top + U(3), sw = U(14);
       COLORREF lcd = RGB(190, 232, 214), dim = RGB(110, 160, 145);
-      if (page == 0) {
-          RECT sq = { x0, y0 + U(1), x0 + sw, y0 + U(1) + sw }; HBRUSH br = CreateSolidBrush(RGB(cur.rgb[0], cur.rgb[1], cur.rgb[2]));
-          int tx = x0 + sw + U(6);
+      if (page == 0) {   /* three tight rows: [swatch] chip + notation · hex, RGB, Lab · uniformity, log, names */
+          RECT sq = { x0, y0 + U(0.5f), x0 + sw, y0 + U(0.5f) + sw }; HBRUSH br = CreateSolidBrush(RGB(cur.rgb[0], cur.rgb[1], cur.rgb[2]));
+          SIZE e; wchar_t w[48]; int tx = x0 + sw + U(4);
           FillRect(memDC, &sq, br); DeleteObject(br); FrameRect(memDC, &sq, (HBRUSH)GetStockObject(GRAY_BRUSH));
-          text(fBig, RGB(232, 246, 238), tx, y0, chip, DT_LEFT);
-          text(fSmall, dim, tx, y0 + U(15), prec, DT_LEFT);
-          sprintf(l2, "#%02X%02X%02X  Lab %.0f %+.0f %+.0f", cur.rgb[0], cur.rgb[1], cur.rgb[2], cur.L, cur.a, cur.b);
-          text(fSmall, lcd, x0, y0 + U(27), l2, DT_LEFT);
-          sprintf(l2, "%s \xC2\xB7 log %d \xC2\xB7 name \xE2\x80\x94", sdL < 2 ? "uniform" : sdL < 6 ? "mottled" : "speckled", nLogged);
-          text(fSmall, dim, x0, y0 + U(37), l2, DT_LEFT);
+          text(fBig, RGB(232, 246, 238), tx, y0 - U(0.5f), chip, DT_LEFT);
+          SelectObject(memDC, fBig); MultiByteToWideChar(CP_UTF8, 0, chip, -1, w, 48); GetTextExtentPoint32W(memDC, w, (int)wcslen(w), &e);
+          text(fSmall, dim, tx + e.cx + U(5), y0 + U(3), prec, DT_LEFT);
+          sprintf(l2, "#%02X%02X%02X %3d %3d %3d  Lab %.0f %+.0f %+.0f", cur.rgb[0], cur.rgb[1], cur.rgb[2], cur.rgb[0], cur.rgb[1], cur.rgb[2], cur.L, cur.a, cur.b);
+          text(fSmall, lcd, x0, y0 + U(15.5f), l2, DT_LEFT);
+          sprintf(l2, "%s \xC2\xB7 log %d \xC2\xB7 name \xE2\x80\x94 \xC2\xB7 HLC \xE2\x80\x94", sdL < 2 ? "uniform" : sdL < 6 ? "mottled" : "speckled", nLogged);
+          text(fSmall, dim, x0, y0 + U(24.5f), l2, DT_LEFT);
       } else if (page == 1) {   /* lightness histogram of the sampled area */
-          float mx = 1; int bw = (scr.right - scr.left - U(10)) / 32, hb = U(34);
+          float mx = 1; int bw = (scr.right - scr.left - U(8)) / 32, hb = U(22);
           for (i = 0; i < 32; i++) if (histL[i] > mx) mx = histL[i];
-          for (i = 0; i < 32; i++) { int h = (int)(histL[i] / mx * hb); RECT r = { x0 + i * bw, y0 + U(36) - h, x0 + i * bw + bw - 1, y0 + U(36) };
+          for (i = 0; i < 32; i++) { int h = (int)(histL[i] / mx * hb); RECT r = { x0 + i * bw, y0 + U(23) - h, x0 + i * bw + bw - 1, y0 + U(23) };
               HBRUSH br = CreateSolidBrush(lcd); FillRect(memDC, &r, br); DeleteObject(br); }
-          text(fSmall, dim, x0, y0 + U(37), "L* histogram", DT_LEFT);
+          text(fSmall, dim, x0, y0 + U(24), "L* histogram", DT_LEFT);
       } else {   /* vectorscope: the sampled pixels on the a*b* plane */
-          int ccx = (scr.left + scr.right) / 2, ccy = (scr.top + scr.bottom) / 2, rr = U(21), k;
+          int ccx = (scr.left + scr.right) / 2, ccy = (scr.top + scr.bottom) / 2, rr = U(15), k;
           for (k = 0; k < 180; k++) { float a = k / 180.f * 2 * PI; SetPixel(memDC, ccx + (int)(cosf(a) * rr), ccy + (int)(sinf(a) * rr), dim); }
           for (k = -rr; k <= rr; k += 2) { SetPixel(memDC, ccx + k, ccy, dim); SetPixel(memDC, ccx, ccy + k, dim); }
           for (k = 0; k < nVs; k++) { int vx = ccx + (int)(vsA[k] / 80 * rr), vy = ccy - (int)(vsB[k] / 80 * rr); SetPixel(memDC, vx, vy, lcd); SetPixel(memDC, vx + 1, vy, lcd); }
-          text(fSmall, dim, scr.left + U(5), scr.bottom - U(13), "a*b*", DT_LEFT);
+          text(fSmall, dim, scr.left + U(4), scr.bottom - U(11), "a*b*", DT_LEFT);
       } }
     for (i = 0; i < 5; i++) text(fBtn, RGB(245, 230, 160), (btn[i].left + btn[i].right) / 2, (btn[i].top + btn[i].bottom) / 2 - btnTextH / 2, BTN[i], DT_CENTER);
     GdiFlush();
@@ -272,7 +273,7 @@ static void layout(void) {
     capDC = CreateCompatibleDC(sdc); capBmp = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, (void **)&cap, NULL, 0); SelectObject(capDC, capBmp);
     ReleaseDC(NULL, sdc);
     if (fSmall) { DeleteObject(fSmall); DeleteObject(fBig); DeleteObject(fHud); DeleteObject(fBtn); }
-    fSmall = mkfont(8.2f, FW_NORMAL, L"Consolas"); fBig = mkfont(13, FW_BOLD, L"Consolas"); fHud = mkfont(9.5f, FW_BOLD, L"Consolas");
+    fSmall = mkfont(7.6f, FW_NORMAL, L"Consolas"); fBig = mkfont(11.5f, FW_BOLD, L"Consolas"); fHud = mkfont(9.5f, FW_BOLD, L"Consolas");
     {   /* the key labels: the largest size at which the widest one fits its key */
         float sz; for (sz = 9.f; sz > 5.f; sz -= 0.25f) { SIZE e; int k, ok = 1; fBtn = mkfont(sz, FW_BOLD, L"Segoe UI"); SelectObject(memDC, fBtn);
             for (k = 0; k < 5; k++) { wchar_t w[16]; MultiByteToWideChar(CP_UTF8, 0, BTN[k], -1, w, 16); GetTextExtentPoint32W(memDC, w, (int)wcslen(w), &e);
@@ -305,6 +306,25 @@ static void finish(void) {
     DestroyWindow(hwnd);
 }
 
+static void wheel(int delta, int ctrl, int shift) {   /* over the lens or anywhere on the body */
+    int up = delta > 0;
+    if (ctrl) { zoom *= up ? 1.25f : 0.8f; if (zoom < 1) zoom = 1; if (zoom > 16) zoom = 16; }
+    else if (shift) radius += up ? 1 : -1;
+    else { radius *= up ? 1.25f : 0.8f; if (up && radius < 1) radius = 1; }
+    if (radius < 0) radius = 0; if (radius > 128) radius = 128;
+    if (!hold) sample_now(); render();
+}
+static HHOOK mouseHook;
+static LRESULT CALLBACK mouse_ll(int code, WPARAM wp, LPARAM lp) {   /* wheel events reach an unfocused popup unreliably: take them here */
+    if (code == HC_ACTION && wp == WM_MOUSEWHEEL) {
+        MSLLHOOKSTRUCT *m = (MSLLHOOKSTRUCT *)lp; RECT r; GetWindowRect(hwnd, &r);
+        if (PtInRect(&r, m->pt) && shape_d((float)(m->pt.x - r.left), (float)(m->pt.y - r.top)) < 0) {
+            wheel((short)HIWORD(m->mouseData), GetAsyncKeyState(VK_CONTROL) < 0, GetAsyncKeyState(VK_SHIFT) < 0);
+            return 1;   /* ours: don't scroll what's underneath */
+        }
+    }
+    return CallNextHookEx(mouseHook, code, wp, lp);
+}
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
     case WM_NCHITTEST: {
@@ -313,17 +333,12 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         return HTCAPTION; }
     case WM_LBUTTONDOWN: {
         int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp), b = hit_btn(x, y);
+        SetForegroundWindow(h);   /* a click gives it the keyboard (H, C, Tab, arrows, Enter, Esc) */
         if (b == 0) hold = !hold; else if (b == 1) log_sample(); else if (b == 3) page = (page + 1) % 3; else if (b == 4) DestroyWindow(h);
         else if (b == 2) { char one[400]; sample_json(one, &cur); copy_text(one); }
         else if (hypotf((float)(x - cx), (float)(y - cy)) <= rl) log_sample();
         render(); return 0; }
-    case WM_MOUSEWHEEL: {
-        int up = GET_WHEEL_DELTA_WPARAM(wp) > 0, ctrl = GET_KEYSTATE_WPARAM(wp) & MK_CONTROL, shift = GET_KEYSTATE_WPARAM(wp) & MK_SHIFT;
-        if (ctrl) { zoom *= up ? 1.25f : 0.8f; if (zoom < 1) zoom = 1; if (zoom > 16) zoom = 16; }
-        else if (shift) { radius += up ? 1 : -1; }
-        else radius *= up ? 1.25f : 0.8f;
-        if (radius < 0) radius = 0; if (radius > 128) radius = 128;
-        if (!hold) sample_now(); render(); return 0; }
+    case WM_MOUSEWHEEL: wheel(GET_WHEEL_DELTA_WPARAM(wp), GET_KEYSTATE_WPARAM(wp) & MK_CONTROL, GET_KEYSTATE_WPARAM(wp) & MK_SHIFT); return 0;
     case WM_KEYDOWN: {
         RECT r; GetWindowRect(h, &r);
         if (wp == VK_ESCAPE) DestroyWindow(h);
@@ -369,6 +384,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, PWSTR cmd, int show) {
         return 0; }
     ShowWindow(hwnd, SW_SHOWNOACTIVATE); SetForegroundWindow(hwnd);
     SetTimer(hwnd, 1, 33, NULL);
+    mouseHook = SetWindowsHookExW(WH_MOUSE_LL, mouse_ll, hi, 0);
     while (GetMessageW(&msg, NULL, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
     return 0;
 }
