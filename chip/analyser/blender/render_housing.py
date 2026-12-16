@@ -43,9 +43,17 @@ def mat(name, base, rough, **kw):
     m = bpy.data.materials.new(name); m.use_nodes = True; nt = m.node_tree; b = nt.nodes["Principled BSDF"]
     b.inputs["Base Color"].default_value = (*base, 1); b.inputs["Roughness"].default_value = rough
     for k, v in kw.items():
-        if k in ("grain", "grain_scale"): continue
+        if k in ("grain", "grain_scale", "stipple"): continue
         b.inputs[k].default_value = v
-    if kw.get("grain"):   # the moulded texture: fine stipple, as from a textured tool
+    if kw.get("stipple"):   # a field instrument's moulded grain (Mold-Tech / VDI 3400 style): pebbles of ~0.4 mm over a finer sand
+        tc = nt.nodes.new("ShaderNodeTexCoord").outputs["Object"]
+        vo = node(nt, "ShaderNodeTexVoronoi", **{"Scale": 1500.0, "Randomness": 1.0}); vo.feature = "F1"; nt.links.new(tc, vo.inputs["Vector"])
+        sand = node(nt, "ShaderNodeTexNoise", **{"Scale": 9000.0, "Detail": 2.0}); nt.links.new(tc, sand.inputs["Vector"])
+        inv = node(nt, "ShaderNodeMath", operation="SUBTRACT"); inv.inputs[0].default_value = 1.0; nt.links.new(vo.outputs["Distance"], inv.inputs[1])
+        mix = node(nt, "ShaderNodeMath", operation="MULTIPLY_ADD"); mix.inputs[1].default_value = 0.25; nt.links.new(sand.outputs["Fac"], mix.inputs[0]); nt.links.new(inv.outputs[0], mix.inputs[2])
+        bp = node(nt, "ShaderNodeBump", **{"Strength": kw["stipple"], "Distance": 0.00008}); nt.links.new(mix.outputs[0], bp.inputs["Height"])
+        nt.links.new(bp.outputs["Normal"], b.inputs["Normal"])
+    if kw.get("grain"):   # a fine texture (rubber)
         tc = nt.nodes.new("ShaderNodeTexCoord").outputs["Object"]
         n1 = node(nt, "ShaderNodeTexNoise", **{"Scale": kw.get("grain_scale", 5200.0), "Detail": 3.0, "Roughness": 0.6}); nt.links.new(tc, n1.inputs["Vector"])
         bp = node(nt, "ShaderNodeBump", **{"Strength": kw["grain"], "Distance": 0.00002}); nt.links.new(n1.outputs["Fac"], bp.inputs["Height"])
@@ -54,7 +62,7 @@ def mat(name, base, rough, **kw):
 
 
 M = {
-    "yellow": mat("yellow ABS", (1.0, 0.52, 0.0), 0.52, **{"Specular IOR Level": 0.3, "Subsurface Weight": 0.03, "grain": 0.22}),
+    "yellow": mat("yellow ABS", (1.0, 0.52, 0.0), 0.66, **{"Specular IOR Level": 0.25, "Subsurface Weight": 0.03, "stipple": 0.8}),
     "rubber": mat("rubber", (0.022, 0.022, 0.024), 0.72, **{"Sheen Weight": 0.35, "Sheen Roughness": 0.5, "grain": 0.3, "grain_scale": 3800.0}),
     "bezel": mat("display bezel", (0.012, 0.012, 0.013), 0.45),
     "ink": mat("legend ink", (0.80, 0.80, 0.76), 0.55),
@@ -113,17 +121,25 @@ outline = [(CX + R * math.cos(math.pi - math.pi * k / 96), CY - R * math.sin(mat
 for cxr, cyr, a0 in ((W - CORNER, H - CORNER, 0), (CORNER, H - CORNER, -90)):
     for k in range(13):
         a = math.radians(a0 - 90 * k / 12); outline.append((cxr + CORNER * math.cos(a), cyr - CORNER * math.sin(a)))
-body = prism("body", outline, 0, 60, M["yellow"], smooth=True)
-cuts = [cutter("c-lens", circle(CX, CY, RC - 4), -5, 70)]
+body = prism("body", outline, 0, 150, M["yellow"], smooth=True)
+BIG = 42   # the round-over of the shell's silhouette (px): its volume
+cuts = [cutter("c-lens", circle(CX, CY, RC - 4), -5, 160)]
 sl, st, sr, sb = L["screen"]
 cuts.append(cutter("c-display", rrect(sl - 9, st - 9, sr + 9, sb + 9, 22), -5, 9))
 for k in L["keys"]:
     x0, y0, x1, y1 = k["rect"]; cuts.append(cutter("c-well", rrect(x0 - 6, y0 - 6, x1 + 6, y1 + 6, 20), -5, 7))
+bm = bmesh.new(); bm.from_mesh(body.data)
+bw = bm.edges.layers.float.get("bevel_weight_edge") or bm.edges.layers.float.new("bevel_weight_edge")
+for e in bm.edges:   # the silhouette's front rim: an edge between the front face (y ~ 0) and a side face
+    ys = [v.co.y for v in e.verts]
+    if all(abs(yv) < 1e-7 for yv in ys) and any(abs(f.normal.y) < 0.5 for f in e.link_faces): e[bw] = 1.0
+bm.to_mesh(body.data); bm.free()
 mods = list(body.modifiers)
 for m in mods: body.modifiers.remove(m)
 for c in cuts:
     b = body.modifiers.new(c.name, "BOOLEAN"); b.operation = "DIFFERENCE"; b.object = c; b.solver = "EXACT"
-bv = body.modifiers.new("roundover", "BEVEL"); bv.width = 12 * S; bv.segments = 6; bv.limit_method = "ANGLE"; bv.angle_limit = math.radians(40)
+bv = body.modifiers.new("shell", "BEVEL"); bv.width = BIG * S; bv.segments = 14; bv.limit_method = "WEIGHT"; bv.profile = 0.55
+bv2 = body.modifiers.new("edges", "BEVEL"); bv2.width = 3 * S; bv2.segments = 3; bv2.limit_method = "ANGLE"; bv2.angle_limit = math.radians(40)
 body.modifiers.new("wn", "WEIGHTED_NORMAL").keep_sharp = True
 
 # the rubber eyecup: a thick ring standing proud of the body, rounded lip
@@ -144,12 +160,7 @@ cup.modifiers.new("wn", "WEIGHTED_NORMAL")
 
 # the lens: a holdout behind it (the live view goes there), domed cover glass in front
 prism("lens holdout", circle(CX, CY, RL + 3), 6, 8, M["holdout"], smooth=False)
-bpy.ops.mesh.primitive_uv_sphere_add(radius=RL * 3.2 * S, segments=96, ring_count=48)
-dome = bpy.context.object; dome.name = "lens glass"; dome.data.materials.append(M["glass"])
-bpy.ops.object.shade_smooth()
-dome.location = P(CX, CY, -6 + RL * 3.2)   # the cap's front sits just behind the cup's lip
-clip = cutter("c-dome", circle(CX, CY, RL - 1), -40, 400)
-b = dome.modifiers.new("cap", "BOOLEAN"); b.operation = "INTERSECT"; b.object = clip; b.solver = "EXACT"
+# no cover glass on the lens: the view stays perfectly clear
 
 # the display: a dark bezel in the pocket, the screen (holdout) and a flat cover glass
 prism("bezel", rrect(sl - 8, st - 8, sr + 8, sb + 8, 20), 3, 9, M["bezel"], bevel=2, seg=3)
@@ -199,7 +210,7 @@ def area(name, off, size, energy, colr=(1, 1, 1), shadow=True, glossy=True, sy=N
     o = bpy.data.objects.new(name, Ld); col.objects.link(o); o.location = C0 + Vector(off)
     o.rotation_euler = (C0 - o.location).to_track_quat("-Z", "Y").to_euler(); o.visible_camera = False; o.visible_glossy = glossy
     return o
-area("key", (-0.12, -0.15, 0.15), 0.12, 1.3, (1.0, 0.97, 0.92))
+area("key", (-0.17, -0.09, 0.15), 0.10, 1.5, (1.0, 0.97, 0.92))
 area("fill", (0.22, -0.18, -0.05), 0.25, 0.35, (0.92, 0.95, 1.0), shadow=False)
 area("top", (0.0, -0.05, 0.25), 0.3, 0.3, shadow=False)
 # a softbox straight in front, up and to the left: what the glass mirrors back into the (orthographic) camera
@@ -214,7 +225,7 @@ def shoot(name):
     sc.render.filepath = os.path.join(OUT, name); bpy.ops.render.render(write_still=True); print("rendered", name, flush=True)
 
 
-glassy = [dome, disp_glass]
+glassy = [disp_glass]
 if "up" in ONLY or "down" in ONLY or "led" in ONLY:
     for g in glassy: g.hide_render = True   # the glass is its own layer
     if "up" in ONLY: shoot("housing_up.png")
