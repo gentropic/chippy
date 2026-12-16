@@ -210,7 +210,7 @@ static void render(void) {
             r = p[2] / 255.f; g = p[1] / 255.f; b = p[0] / 255.f;
             { float e = d / rl; float v = 1 - 0.35f * e * e * e * e; r *= v; g *= v; b *= v; }   /* a touch of vignette */
             put(x, y, r, g, b);
-        } else if (hUp) { /* the rendered housing covers it */
+        } else if (hUp) { put(x, y, 0, 0, 0); /* under the housing: black behind its soft inner edge */
         } else if (d <= rc) {   /* the rubber eyecup round the lens */
             float t = (d - rl) / (rc - rl), nx = (fx - cx) / d, ny = (fy - cy) / d, l = (nx * lx + ny * ly) * (t < 0.5f ? -1.f : 1.f);
             float v = 0.10f + 0.07f * l * (1 - fabsf(t - 0.5f) * 2) + hash2(x, y) * 0.025f;
@@ -225,10 +225,10 @@ static void render(void) {
         }
     }
     /* the screen: inset, backlit */
-    for (y = scr.top - U(2); y < scr.bottom + U(2); y++) for (x = scr.left - U(2); x < scr.right + U(2); x++) {
+    for (y = scr.top - U(3.5f); y < scr.bottom + U(3.5f); y++) for (x = scr.left - U(3.5f); x < scr.right + U(3.5f); x++) {
         float d = rrect_d(x + 0.5f, y + 0.5f, (float)scr.left, (float)scr.top, (float)scr.right, (float)scr.bottom, (float)U(4));
         if (d < -0.5f) { float t = (float)(y - scr.top) / (scr.bottom - scr.top); put(x, y, 0.05f + 0.02f * (1 - t), 0.10f + 0.03f * (1 - t), 0.11f + 0.03f * (1 - t)); }
-        else if (d < U(2)) put(x, y, 0.08f, 0.08f, 0.09f);
+        else if (d < U(3.5f)) put(x, y, 0.03f, 0.03f, 0.035f);   /* the bezel's dark, behind the housing's edge */
     }
     /* buttons */
     if (!hUp) for (i = 0; i < 5; i++) { RECT b = btn[i]; int lit = (i == 0 && hold);
@@ -288,7 +288,9 @@ static void render(void) {
     if (hUp) {   /* composite: the live view and screen under the rendered housing, the glass's reflections over it */
         for (y = 0; y < H; y++) for (x = 0; x < W; x++) {
             BYTE *p = px + 4 * (y * W + x), *hs; size_t o = 4 * ((size_t)y * W + x); float la, ha, r, g, b, a;
-            int hole = hypotf(x + 0.5f - cx, y + 0.5f - cy) <= rl + 1 || (x >= scr.left && x < scr.right && y >= scr.top && y < scr.bottom);
+            int m = U(3), hole = hypotf(x + 0.5f - cx, y + 0.5f - cy) <= rl + m ||   /* a margin round both, so the housing's anti-aliased
+                edges always have the live layer (dark) behind them: no sliver of desktop */
+                (x >= scr.left - m && x < scr.right + m && y >= scr.top - m && y < scr.bottom + m);
             hs = (pressed >= 0 && in_key(pressed, x, y)) ? hDown : (hold && in_key(0, x, y)) ? hLed : hUp;
             la = hole ? 1.f : 0.f; ha = hs[o + 3] / 255.f;
             r = hs[o + 2] + (1 - ha) * p[2] * la; g = hs[o + 1] + (1 - ha) * p[1] * la; b = hs[o] + (1 - ha) * p[0] * la; a = ha * 255 + (1 - ha) * la * 255;
