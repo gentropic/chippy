@@ -30,7 +30,7 @@
 /* ---------------------------------------------------------------- layout (units; K = pixels per unit) */
 static float K = 1.75f, userScale = 1.0f;
 #define U(v) ((int)lroundf((v) * K))
-static const float RL = 80, CUP = 7, MARG = 14, DSP_H = 36, BTN_H = 19;   /* lens radius, rubber eyecup, body margin, display, keys */
+static const float RL = 80, CUP = 7, MARG = 14, DSP_H = 43, BTN_H = 19;   /* lens radius, rubber eyecup, body margin, display, keys */
 static int W, H, cx, cy, rl, rc, py0;     /* window size, lens centre, lens radius, eyecup outer radius, display top (pixels) */
 static RECT scr, btn[5];
 static const char *BTN[5] = { "HOLD", "LOG", "COPY", "MODE", "\xC3\x97" };
@@ -143,7 +143,9 @@ static float rrect_d(float x, float y, float x0, float y0, float x1, float y1, f
     float ox = qx > 0 ? qx : 0, oy = qy > 0 ? qy : 0; return hypotf(ox, oy) + (qx > qy ? (qx < 0 ? qx : 0) : (qy < 0 ? qy : 0)) - rad;
 }
 static float shape_d(float x, float y) {   /* the body: a tombstone, the round lens housing on top of a rounded block */
-    float d1 = hypotf(x - cx, y - cy) - (W / 2.f - 0.5f), d2 = rrect_d(x, y, 0.5f, (float)cy, W - 0.5f, H - 0.5f, (float)U(18));
+    float d1 = hypotf(x - cx, y - cy) - (W / 2.f - 0.5f), d2 = rrect_d(x, y, 0.5f, (float)(cy - U(18)), W - 0.5f, H - 0.5f, (float)U(18));
+    /* the block starts a corner radius above the circle's equator, so its rounded top corners hide inside the circle
+       and the circle runs straight into the sides (tangent there): no notch */
     return d1 < d2 ? d1 : d2;
 }
 static void steel(int x, int y, float lit, float *r, float *g, float *b) {   /* Chip's forged steel: grey, brushed, warm-cool */
@@ -220,23 +222,25 @@ static void render(void) {
     if (hold) { text(fHud, RGB(255, 52, 36), cx, cy - rl + U(16), "HOLD", DT_CENTER); }
     { int x0 = scr.left + U(4), y0 = scr.top + U(3), sw = U(14);
       COLORREF lcd = RGB(190, 232, 214), dim = RGB(110, 160, 145);
-      if (page == 0) {   /* three tight rows: [swatch] chip + notation · hex, RGB, Lab · uniformity, log, names */
-          RECT sq = { x0, y0 + U(0.5f), x0 + sw, y0 + U(0.5f) + sw }; HBRUSH br = CreateSolidBrush(RGB(cur.rgb[0], cur.rgb[1], cur.rgb[2]));
-          SIZE e; wchar_t w[48]; int tx = x0 + sw + U(4);
+      if (page == 0) {   /* two columns on top (chip + notation | hex + RGB), then two full rows */
+          int rx = scr.right - U(4), sw2 = U(22), tx = x0 + sw2 + U(4);
+          RECT sq = { x0, y0 + U(0.5f), x0 + sw2, y0 + U(0.5f) + sw2 }; HBRUSH br = CreateSolidBrush(RGB(cur.rgb[0], cur.rgb[1], cur.rgb[2]));
+          float Lc = hypotf(cur.a, cur.b), Lh = atan2f(cur.b, cur.a) * 180 / PI; if (Lh < 0) Lh += 360;
           FillRect(memDC, &sq, br); DeleteObject(br); FrameRect(memDC, &sq, (HBRUSH)GetStockObject(GRAY_BRUSH));
-          text(fBig, RGB(232, 246, 238), tx, y0 - U(0.5f), chip, DT_LEFT);
-          SelectObject(memDC, fBig); MultiByteToWideChar(CP_UTF8, 0, chip, -1, w, 48); GetTextExtentPoint32W(memDC, w, (int)wcslen(w), &e);
-          text(fSmall, dim, tx + e.cx + U(5), y0 + U(3), prec, DT_LEFT);
-          sprintf(l2, "#%02X%02X%02X %3d %3d %3d  Lab %.0f %+.0f %+.0f", cur.rgb[0], cur.rgb[1], cur.rgb[2], cur.rgb[0], cur.rgb[1], cur.rgb[2], cur.L, cur.a, cur.b);
-          text(fSmall, lcd, x0, y0 + U(15.5f), l2, DT_LEFT);
-          sprintf(l2, "%s \xC2\xB7 log %d \xC2\xB7 name \xE2\x80\x94 \xC2\xB7 HLC \xE2\x80\x94", sdL < 2 ? "uniform" : sdL < 6 ? "mottled" : "speckled", nLogged);
-          text(fSmall, dim, x0, y0 + U(24.5f), l2, DT_LEFT);
+          text(fBig, RGB(232, 246, 238), tx, y0 - U(1), chip, DT_LEFT);
+          sprintf(l2, "#%02X%02X%02X", cur.rgb[0], cur.rgb[1], cur.rgb[2]); text(fSmall, lcd, rx, y0 + U(1), l2, DT_RIGHT);
+          text(fSmall, dim, tx, y0 + U(13), prec, DT_LEFT);
+          sprintf(l2, "RGB %d %d %d", cur.rgb[0], cur.rgb[1], cur.rgb[2]); text(fSmall, lcd, rx, y0 + U(13), l2, DT_RIGHT);
+          sprintf(l2, "Lab %.0f %+.0f %+.0f   LCh %.0f %.0f %.0f\xC2\xB0", cur.L, cur.a, cur.b, cur.L, Lc, Lh); text(fSmall, lcd, x0, y0 + U(24), l2, DT_LEFT);
+          text(fSmall, dim, rx, y0 + U(24), sdL < 2 ? "uniform" : sdL < 6 ? "mottled" : "speckled", DT_RIGHT);
+          text(fSmall, dim, x0, y0 + U(32.5f), "name \xE2\x80\x94   HLC \xE2\x80\x94   Freetone \xE2\x80\x94", DT_LEFT);
+          sprintf(l2, "log %d", nLogged); text(fSmall, dim, rx, y0 + U(32.5f), l2, DT_RIGHT);
       } else if (page == 1) {   /* lightness histogram of the sampled area */
-          float mx = 1; int bw = (scr.right - scr.left - U(8)) / 32, hb = U(22);
+          float mx = 1; int bw = (scr.right - scr.left - U(8)) / 32, hb = U(27);
           for (i = 0; i < 32; i++) if (histL[i] > mx) mx = histL[i];
-          for (i = 0; i < 32; i++) { int h = (int)(histL[i] / mx * hb); RECT r = { x0 + i * bw, y0 + U(23) - h, x0 + i * bw + bw - 1, y0 + U(23) };
+          for (i = 0; i < 32; i++) { int h = (int)(histL[i] / mx * hb); RECT r = { x0 + i * bw, y0 + U(28) - h, x0 + i * bw + bw - 1, y0 + U(28) };
               HBRUSH br = CreateSolidBrush(lcd); FillRect(memDC, &r, br); DeleteObject(br); }
-          text(fSmall, dim, x0, y0 + U(24), "L* histogram", DT_LEFT);
+          text(fSmall, dim, x0, y0 + U(30), "L* histogram", DT_LEFT);
       } else {   /* vectorscope: the sampled pixels on the a*b* plane */
           int ccx = (scr.left + scr.right) / 2, ccy = (scr.top + scr.bottom) / 2, rr = U(15), k;
           for (k = 0; k < 180; k++) { float a = k / 180.f * 2 * PI; SetPixel(memDC, ccx + (int)(cosf(a) * rr), ccy + (int)(sinf(a) * rr), dim); }
