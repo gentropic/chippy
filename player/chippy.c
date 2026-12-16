@@ -151,6 +151,10 @@ int vg_key(WPARAM wp);
 void vg_end(void);
 /* Mistereo's tool mode (../stereonet/live/snlive.c, linked in with SN_EMBED): the same shape of API */
 const char *sn_begin(HWND h, int argc, wchar_t **argv);
+/* Chip's analyser scope (../chip/analyser/scope.c, linked in with SCOPE_EMBED): its own floating window */
+typedef void (*ScopeDone)(const char *json);
+int scope_open(HINSTANCE hi, int right, int bottom, float scale, ScopeDone done);
+int scope_active(void);
 void sn_size(int *w, int *h);
 const char *sn_frame(BYTE *buf, int cx, int cy, int *drawn);
 int sn_hit(int x, int y);
@@ -2318,6 +2322,7 @@ static void tiphuge_create(HINSTANCE inst) {
 #define ID_ASK 3
 #define ID_RANDOM 4
 #define ID_STEREONET 5   /* Mistereo only: use her as a pocket stereonet */
+#define ID_ANALYSER 6    /* Chip only: his analyser, a scope over the screen */
 #define ID_SCALE 10      /* 11..14 */
 #define ID_IDLE 20       /* 20..22 */
 #define ID_SAY 30        /* 30..49 */
@@ -2594,6 +2599,7 @@ static void open_character_dialog(void) {
 }
 
 static const char *stereonet_start(JV *req, const Pending *pending);
+static const char *analyser_start(JV *req, const Pending *pending);
 static void context_menu(int x, int y) {
     HMENU m = CreatePopupMenu(), sub = CreatePopupMenu(), sc = CreatePopupMenu(), id = CreatePopupMenu(), sy = CreatePopupMenu(), cm = CreatePopupMenu();
     int *order = (int *)malloc(nAnims * sizeof(int)), i, cmd;
@@ -2619,6 +2625,7 @@ static void context_menu(int x, int y) {
     AppendMenuA(m, MF_POPUP, (UINT_PTR)sub, "&Animate");
     AppendMenuA(m, MF_STRING, ID_RANDOM, "Do something! (&Space)");
     if (!_stricmp(charName, "stereonet")) AppendMenuA(m, MF_STRING, ID_STEREONET, "Use me as a &stereonet (plot on me)");
+    if (!_stricmp(charName, "chip")) AppendMenuA(m, MF_STRING, ID_ANALYSER, "Use my &analyser (a scope on your screen)");
     AppendMenuA(m, MF_SEPARATOR, 0, NULL);
     {   /* our own characters first, then a separator, then the rest (e.g. converted .ACS ones) */
         static const char *own[] = { "chip", "variogram", "stereonet" };
@@ -2652,6 +2659,7 @@ static void context_menu(int x, int y) {
     else if (cmd == ID_MUTE) { muted = !muted; if (muted) PlaySoundA(NULL, NULL, 0); settings_save(SAVE_MUTE); }
     else if (cmd == ID_ASK) ask_show();
     else if (cmd == ID_RANDOM) request(random_anim());
+    else if (cmd == ID_ANALYSER) { const char *e = analyser_start(NULL, NULL); if (e) { WCHAR w[256]; MultiByteToWideChar(CP_UTF8, 0, e, -1, w, 256); say(w, 1); } }
     else if (cmd == ID_STEREONET) { const char *e = stereonet_start(NULL, NULL); if (e) { WCHAR w[256]; MultiByteToWideChar(CP_UTF8, 0, e, -1, w, 256); say(w, 1); } }
     else if (cmd > ID_SCALE && cmd <= ID_SCALE + 4) { set_scale(cmd - ID_SCALE); settings_save(SAVE_SCALE); }
     else if (cmd >= ID_IDLE && cmd <= ID_IDLE + 2) { set_idle(cmd - ID_IDLE); settings_save(SAVE_IDLE); }
@@ -2993,6 +3001,43 @@ static void clipboard_utf8(const char *s) {
 
 /* Mistereo's tool mode: this window becomes a pocket stereonet. req: lines [[trend, plunge], ...] or [{trend, plunge}],
    planes [[dip direction, dip], ...] or [{dip_direction, dip}], size small|medium|large (or 0-2). NULL, or what's wrong. */
+/* ---------------------------------------------------------------- Chip's analyser
+ * Chip hands over his XRF: he vanishes, and the scope appears where he stood (its own window, ../chip/analyser/scope.c).
+ * When it closes he comes back; the logged samples go to whoever asked on the pipe, or to the clipboard from the menu. */
+static Pending scopePending = {-1, ""};
+static void analyser_done(const char *json) {
+    Buf r = {0};
+    int fromMenu = scopePending.slot < 0;
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    cur = -1; pending = -1; exiting = 0; holding = 0; curIsIdle = 0;
+    { int a = find_anim(json ? "Congratulate" : "Show"); if (a < 0) a = find_anim("RestPose"); draw_cell(-1, -1); if (a >= 0) play(a); }
+    if (json) {
+        b_puts(&r, "{\"submitted\":true,\"analysis\":"); b_puts(&r, json); b_puts(&r, "}");
+        if (fromMenu) {
+            int n = 0; const char *c = json; while ((c = strstr(c, "\"x\":")) != NULL) { n++; c++; }
+            clipboard_utf8(json);
+            if (n) { WCHAR w[96]; _snwprintf(w, 96, L"Copied %d sample%s to the clipboard (JSON).", n, n == 1 ? L"" : L"s"); say(w, 0); }
+        }
+    } else b_puts(&r, "{\"submitted\":false}");
+    emit_event("analyser", json ? "\"submitted\":true" : "\"submitted\":false");
+    pending_ok(&scopePending, r.s);
+    scopePending.slot = -1;
+    free(r.s);
+}
+static const char *analyser_start(JV *req, const Pending *pending) {
+    RECT r; (void)req;
+    if (_stricmp(charName, "chip")) return "the analyser is Chip's (switch character to chip first)";
+    if (scope_active()) return "the analyser is already open";
+    if (fitLive) return "close the open tool first";
+    GetWindowRect(hwnd, &r);
+    if (pending) scopePending = *pending; else scopePending.slot = -1;
+    ShowWindow(hwnd, SW_HIDE);   /* he hands it over: the scope takes his place */
+    if (!scope_open(GetModuleHandleW(NULL), r.right, r.bottom, 1.0f, analyser_done)) {
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE); scopePending.slot = -1; return "the analyser couldn't open";
+    }
+    return NULL;
+}
+
 static const char *stereonet_start(JV *req, const Pending *pending) {
     static WCHAR cmd[32768];
     WCHAR tmp[MAX_PATH], **argv;
@@ -3194,6 +3239,10 @@ static void pipe_command(int slot, const char *line) {
         Pending p;
         p.slot = slot; strcpy(p.id, id);
         if ((err = fit_start(&req, &p)) == NULL) { jv_free(&req); return; }   /* replies when the window closes */
+    } else if (!strcmp(cmd, "analyser") || !strcmp(cmd, "analyzer")) {
+        Pending p;
+        p.slot = slot; strcpy(p.id, id);
+        if ((err = analyser_start(&req, &p)) == NULL) { jv_free(&req); return; }   /* replies when the scope closes */
     } else if (!strcmp(cmd, "stereonet")) {
         Pending p;
         p.slot = slot; strcpy(p.id, id);
@@ -3244,6 +3293,7 @@ static void slot_dropped(int i) {
     if (sayPending.slot == i) sayPending.slot = -1;     /* the balloon keeps talking, nobody to tell */
     if (tipPending.slot == i) tipPending.slot = -1;
     if (fitPending.slot == i) fitPending.slot = -1;          /* the window stays open; nobody to tell */
+    if (scopePending.slot == i) scopePending.slot = -1;
 }
 
 static int file_exists(const char *p) { return GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES; }

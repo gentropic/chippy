@@ -9,7 +9,9 @@
  *   samples to the clipboard) · Esc: close
  *
  * Munsell comes from munsell.lut (munsell_lut.py: sRGB -> Munsell through colour-science's renotation inversion,
- * adapted D65 -> C), trilinear in the Cartesian chroma plane. Build: build.cmd (MSVC). */
+ * adapted D65 -> C), trilinear in the Cartesian chroma plane. Build: build.cmd (MSVC).
+ * With SCOPE_EMBED (Chippy links it in, player/build.cmd): no WinMain; scope_open() shows it, and the ScopeDone callback
+ * gets the logged samples as JSON on Enter, or NULL when it's closed. */
 #define WIN32_LEAN_AND_MEAN
 #define _CRT_SECURE_NO_WARNINGS
 #include <windows.h>
@@ -50,6 +52,10 @@ typedef struct { int x, y; float r; BYTE rgb[3]; float L, a, b, mH, mV, mC; char
 /* the rendered housing (blender/render_housing.py): BGRA premultiplied at the window's size; NULL = draw it in code */
 static BYTE *hUp, *hDown, *hLed, *hGlass;
 static int pressed = -1;   /* the key held down, shown pressed */
+#ifdef SCOPE_EMBED
+typedef void (*ScopeDone)(const char *json);
+static ScopeDone scopeDone; static int doneCalled;
+#endif
 static Sample cur; static Sample logged[256]; static int nLogged;
 static float histL[32], vsA[512], vsB[512]; static int nVs; static float sdL;
 static float lin8[256];
@@ -66,13 +72,19 @@ static void lin_to_lab(float r, float g, float b, float *L, float *A, float *B) 
     *L = 116 * fy - 16; *A = 500 * (fx - fy); *B = 200 * (fy - fz);
 }
 
+/* assets (munsell.lut, housing/*.png): beside the exe, one level up, the repo's chip\analyser (Chippy runs from
+   player\out), or a release's chip character folder */
+static int find_asset(const wchar_t *rel, wchar_t *out) {
+    static const wchar_t *base[] = { L"", L"..\\", L"..\\..\\chip\\analyser\\", L"chip\\analyser\\", L"chip\\" };
+    wchar_t dir[MAX_PATH], *q; int i;
+    GetModuleFileNameW(NULL, dir, MAX_PATH); if ((q = wcsrchr(dir, L'\\')) != NULL) q[1] = 0;
+    for (i = 0; i < 5; i++) { _snwprintf(out, MAX_PATH, L"%s%s%s", dir, base[i], rel); if (GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES) return 1; }
+    return 0;
+}
 static float *mlut; static int mN;
 static void load_lut(void) {
     wchar_t p[MAX_PATH], *q; FILE *f; char hdr[4]; unsigned n;
-    GetModuleFileNameW(NULL, p, MAX_PATH); if ((q = wcsrchr(p, L'\\')) != NULL) q[1] = 0;
-    wcscat(p, L"munsell.lut"); f = _wfopen(p, L"rb");
-    if (!f) { GetModuleFileNameW(NULL, p, MAX_PATH); if ((q = wcsrchr(p, L'\\')) != NULL) q[1] = 0; wcscat(p, L"..\\munsell.lut"); f = _wfopen(p, L"rb"); }
-    if (!f) return;
+    (void)q; if (mlut || !find_asset(L"munsell.lut", p) || !(f = _wfopen(p, L"rb"))) return;
     if (fread(hdr, 1, 4, f) == 4 && !memcmp(hdr, "MLUT", 4) && fread(&n, 4, 1, f) == 1 && n >= 2 && n <= 129) {
         mN = (int)n; mlut = (float *)malloc(sizeof(float) * 3 * n * n * n);
         if (fread(mlut, sizeof(float) * 3, (size_t)n * n * n, f) != (size_t)n * n * n) { free(mlut); mlut = NULL; mN = 0; }
@@ -239,11 +251,8 @@ static BYTE *load_layer(const wchar_t *name) {   /* housing/<name>, beside the e
     static IWICImagingFactory *wic; wchar_t p[MAX_PATH], *q; IWICBitmapDecoder *dec = NULL; IWICBitmapFrameDecode *fr = NULL;
     IWICFormatConverter *cv = NULL; IWICBitmapScaler *scl = NULL; BYTE *out = NULL; int tries;
     if (!wic) { CoInitialize(NULL); if (FAILED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void **)&wic))) return NULL; }
-    for (tries = 0; tries < 2 && !dec; tries++) {
-        GetModuleFileNameW(NULL, p, MAX_PATH); if ((q = wcsrchr(p, L'\\')) != NULL) q[1] = 0;
-        wcscat(p, tries ? L"..\\housing\\" : L"housing\\"); wcscat(p, name);
-        IWICImagingFactory_CreateDecoderFromFilename(wic, p, NULL, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec);
-    }
+    { wchar_t rel[MAX_PATH]; (void)q; (void)tries; _snwprintf(rel, MAX_PATH, L"housing\\%s", name);
+      if (find_asset(rel, p)) IWICImagingFactory_CreateDecoderFromFilename(wic, p, NULL, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec); }
     if (!dec) return NULL;
     if (SUCCEEDED(IWICBitmapDecoder_GetFrame(dec, 0, &fr)) && SUCCEEDED(IWICImagingFactory_CreateFormatConverter(wic, &cv)) &&
         SUCCEEDED(IWICFormatConverter_Initialize(cv, (IWICBitmapSource *)fr, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, NULL, 0, WICBitmapPaletteTypeCustom)) &&
@@ -481,7 +490,11 @@ static void finish(void) {
     n += sprintf(buf + n, "{\"samples\":[");
     for (i = 0; i < nLogged; i++) { sample_json(one, &logged[i]); n += sprintf(buf + n, "%s%s", i ? "," : "", one); }
     sprintf(buf + n, "]}");
+#ifdef SCOPE_EMBED
+    doneCalled = 1; if (scopeDone) scopeDone(buf);   /* Chippy replies on the pipe, or copies it */
+#else
     copy_text(buf); fputs(buf, stdout); fputs("\n", stdout); fflush(stdout);
+#endif
     DestroyWindow(hwnd);
 }
 
@@ -544,11 +557,46 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         return 0; }
     case WM_TIMER: if (!hold) { sample_now(); render(); } return 0;
     case WM_DPICHANGED: K = HIWORD(wp) / 96.f * userScale; layout(); { RECT *r = (RECT *)lp; SetWindowPos(h, NULL, r->left, r->top, W, H, SWP_NOZORDER | SWP_NOACTIVATE); } render(); return 0;
-    case WM_DESTROY: PostQuitMessage(0); return 0;
+    case WM_DESTROY:
+        KillTimer(h, 1); if (mouseHook) { UnhookWindowsHookEx(mouseHook); mouseHook = NULL; }
+#ifdef SCOPE_EMBED
+        { int i; for (i = 0; i < nLogged; i++) { free(logged[i].extra); logged[i].extra = NULL; } nLogged = 0; }
+        hwnd = NULL; if (!doneCalled && scopeDone) scopeDone(NULL);   /* closed without submitting */
+#else
+        PostQuitMessage(0);
+#endif
+        return 0;
     }
     return DefWindowProcW(h, m, wp, lp);
 }
 
+#ifdef SCOPE_EMBED
+int scope_active(void) { return hwnd != NULL; }
+/* Show the scope with its bottom-right corner at (right, bottom) (screen pixels), kept on the work area. */
+int scope_open(HINSTANCE hi, int right, int bottom, float scale, ScopeDone done) {
+    static int once; RECT wa; int x, y, i;
+    if (hwnd) return 0;
+    if (!once) { WNDCLASSW wc = { 0 };
+        for (i = 0; i < 256; i++) lin8[i] = s2l(i / 255.f);
+        load_lut();
+        wc.lpfnWndProc = wndproc; wc.hInstance = hi; wc.lpszClassName = L"ChipScope"; wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_CROSS);
+        RegisterClassW(&wc); once = 1; }
+    scopeDone = done; doneCalled = 0; hold = 0; pressed = -1; nLogged = 0; userScale = scale > 0 ? scale : 1;
+    { HDC s = GetDC(NULL); K = GetDeviceCaps(s, LOGPIXELSX) / 96.f * userScale; ReleaseDC(NULL, s); }
+    layout();
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    x = right - W; y = bottom - H; if (x < wa.left) x = wa.left; if (y < wa.top) y = wa.top;
+    if (x + W > wa.right) x = wa.right - W; if (y + H > wa.bottom) y = wa.bottom - H;
+    hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"ChipScope", L"Chip's analyser", WS_POPUP, x, y, W, H, NULL, NULL, hi, NULL);
+    if (!hwnd) return 0;
+    SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+    sample_now(); render();
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE); SetForegroundWindow(hwnd);
+    SetTimer(hwnd, 1, 33, NULL);
+    mouseHook = SetWindowsHookExW(WH_MOUSE_LL, mouse_ll, hi, 0);
+    return 1;
+}
+#else
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, PWSTR cmd, int show) {
     WNDCLASSW wc = { 0 }; MSG msg; RECT wa; int argc, i; LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     for (i = 1; i < argc; i++) { if (!wcscmp(argv[i], L"--scale") && i + 1 < argc) userScale = (float)_wtof(argv[++i]);
@@ -588,3 +636,4 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, PWSTR cmd, int show) {
     while (GetMessageW(&msg, NULL, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
     return 0;
 }
+#endif

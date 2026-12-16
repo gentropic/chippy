@@ -10,7 +10,8 @@ through a control pipe.
   <img src="chip/sheet/chip-demo.png" alt="Chip getting attention, printing an ammonite into his outcrop, and waving" width="285">
 </p>
 
-- **Chip**: a geologist's rock hammer on an outcrop, in forged steel and blue vinyl.
+- **Chip**: a geologist's rock hammer on an outcrop, in forged steel and blue vinyl. He lends you his analyser: a
+  rugged yellow scope you drag over the screen to read colours (Munsell included) and variograph whatever is under it.
 - **Mr Variogram**: a variogram model with eyes, in soft clay, and his experimental dots. He tries on models
   like outfits, paints kriged surfaces and, when he's feeling wizardy, splits into simulation realisations.
 - **Mistereo**: a pocket field stereonet, a 10 cm hardboard board with a Schmidt net turning under clear acetate and a
@@ -48,6 +49,17 @@ same folder (each makes its own subfolder), and run `chippy.exe`. Right-click hi
 - **Web** (`web/`): the browser player, `chippy-web.js`. Serve the repo with `uv run agentkit/serve.py` and open
   `http://127.0.0.1:8767/web/`. `web/look.html` compares the web look with the Cycles frames and can refit it
   (`?char=chip`, `?char=stereonet`).
+
+## Chip's analyser
+
+Right-click Chip › **Use my analyser**. He vanishes and his field analyser takes his place: a yellow instrument whose
+lens magnifies what's beneath it, with a rangefinder reticle and a screen of readouts. Drag it anywhere; the wheel sets the
+sampled area (one pixel up to the whole lens), Ctrl+wheel the magnification. The screen shows hex/RGB, L\*a\*b\* and the
+**Munsell** notation (with the nearest chart chip, as you'd log a rock colour); MODE cycles to an L\* histogram, an a\*b\*
+vectorscope and an **L\* variogram** of the sampled pixels (by FFT, with a variogram map, sill, range and anisotropy). HOLD
+freezes the image (the ring and pages still work on it), LOG records a sample, COPY copies the current one with its page's
+data, Enter returns the log as JSON (`{"cmd": "analyser"}` on the pipe; from the menu, to the clipboard). The housing is a
+Cycles render (`chip/analyser/blender/render_housing.py`); `chip/analyser/scope.exe` runs it on its own.
 
 ## Mistereo's stereonet tool
 

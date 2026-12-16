@@ -207,6 +207,36 @@ From the pipe it can open with data already plotted, and it replies when the win
 Started from the menu, the plot goes to the clipboard as JSON instead. `../stereonet/live/out/snlive.exe --tool [--out
 plot.json]` runs the same tool on its own.
 
+## Chip's analyser: a scope over the screen
+
+With Chip as the character, right-click › **Use my analyser**, or send `{"cmd": "analyser"}` on the pipe. Chip vanishes and
+his analyser takes his place, anchored where he stood: its own floating window (`../chip/analyser/scope.c`, linked in), a
+rugged yellow instrument whose round lens shows a magnified, live view of what's beneath it (it hides itself from screen
+capture, so it never reads itself).
+
+- **Drag** the body anywhere; arrows nudge it a pixel. The crosshair's centre is what it reads.
+- **Wheel** over it: the sampled area, from a single pixel to the whole lens (Shift: a pixel at a time). **Ctrl+wheel**: the
+  magnification, 1x to 16x. The wheel works without focus and while dragging.
+- **The screen**: swatch, Munsell chip (as logged in the field) and precise notation, hex, RGB, L\*a\*b\*, LCh, uniformity.
+  **MODE** (Tab) cycles pages: values, L\* histogram, a\*b\* vectorscope, and the **L\* variogram** of the sampled pixels
+  (FFT, Marcotte 1996): dots against lag with the sill, a variogram map, sill / practical range / anisotropy.
+- **HOLD** (H) freezes the image; the ring, magnification and pages still work on the frozen view. **LOG** (click the lens,
+  Space) records a sample with the data of the current page. **COPY** (C) copies the current sample, page data included.
+- **Enter** submits the log, **Esc** or **×** closes. Chip comes back.
+
+The pipe reply:
+
+```json
+{"submitted": true, "analysis": {"samples": [{"x": 2679, "y": 1503, "radius": 4, "rgb": [12, 12, 12], "hex": "#0C0C0C",
+ "lab": [3.32, 0.0, 0.0], "munsell": {"chip": "N 0/", "notation": "N 0.3/", "hue": 35.37, "value": 0.30, "chroma": 0.04},
+ "variogram": {"variable": "L*", "sill": 2.118, "range_px": 7, "anisotropy": {"ratio": 1.4, "direction_deg": 10}, "lags": [[1, 0.295], ...]}}]}}
+```
+
+Started from the menu, the log goes to the clipboard. Munsell comes from `munsell.lut` (`munsell_lut.py`, colour-science's
+renotation inversion); the housing is `housing/*.png` (`blender/render_housing.py`, from `scope.exe --layout`). Both are found
+beside the exe, in the repo's `chip/analyser`, or in a release's `chip` folder. `chip/analyser/out/scope.exe` runs the scope on
+its own (`build.cmd`).
+
 ## Driving Chippy from the command line
 
 A second `chippy.exe` is just a client of the running one's pipe (below):

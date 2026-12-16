@@ -5,7 +5,8 @@
 
   chippy-win64.zip   the player (chippy.exe, chippyc.exe), vglive.exe and snlive.exe, samples, the skill, README.txt
   <character>.zip    each character pack built in the repo: <character>/ with its .pak sprites, manifests and sounds;
-                     Mistereo's also carries her live renderer's data (sn-studio.env, sn-anims.bin, sn-ink.pak)
+                     Mistereo's also carries her live renderer's data (sn-studio.env, sn-anims.bin, sn-ink.pak); Chip's the
+                     analyser's Munsell table and rendered housing
 
   uv run release.py [character ...]     (default: every character that has a built pack)
 
@@ -23,6 +24,8 @@ ROOT = pathlib.Path(__file__).resolve().parent
 OUT = ROOT / "out" / "release"
 CHARACTERS = ["chip", "variogram", "stereonet"]
 LIVE_DATA = {"stereonet": ["sn-studio.env", "sn-anims.bin", "sn-ink.pak"]}   # from stereonet/live/bake.py and bake_anims.py
+EXTRA = {"chip": [("chip/analyser/munsell.lut", "munsell.lut")] +   # the analyser scope: its Munsell table and rendered housing
+         [(f"chip/analyser/housing/{n}", f"housing/{n}") for n in ("housing_up.png", "housing_down.png", "housing_led.png", "glass.png")]}
 
 
 def run(cmd, **kw):
@@ -65,6 +68,8 @@ def character_zip(name):
         if not f.exists():
             sys.exit(f"{f} is missing: run {name}/live/bake.py and bake_anims.py first")
         e.append((f, f"{name}/{d}"))
+    for src_rel, dst in EXTRA.get(name, []):
+        e.append((ROOT / src_rel, f"{name}/{dst}"))
     zip_tree(OUT / f"{name}.zip", e)
 
 
