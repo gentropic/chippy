@@ -3,7 +3,7 @@
 # ///
 """Build the release downloads into out/release/:
 
-  chippy-win64.zip   the player (chippy.exe, chippyc.exe), vglive.exe and snlive.exe, samples, the skill, README.txt
+  chippy-win64.zip   the player (chippy.exe, chippyc.exe), vglive.exe, snlive.exe and scope.exe, samples, the skill, README.txt
   <character>.zip    each character pack built in the repo: <character>/ with its .pak sprites, manifests and sounds;
                      Mistereo's also carries her live renderer's data (sn-studio.env, sn-anims.bin, sn-ink.pak); Chip's the
                      analyser's Munsell table and rendered housing
@@ -39,7 +39,9 @@ def build():
     run(["cmd", "/c", str(ROOT / "player" / "build.cmd")], env={**os.environ, "OUT": str(b)})
     run(["cmd", "/c", str(ROOT / "variogram" / "live" / "build.cmd")])
     run(["cmd", "/c", str(ROOT / "stereonet" / "live" / "build.cmd")])
-    return [b / "chippy.exe", b / "chippyc.exe", ROOT / "variogram" / "live" / "out" / "vglive.exe", ROOT / "stereonet" / "live" / "out" / "snlive.exe"]
+    run(["cmd", "/c", str(ROOT / "chip" / "analyser" / "build.cmd")])
+    return [b / "chippy.exe", b / "chippyc.exe", ROOT / "variogram" / "live" / "out" / "vglive.exe", ROOT / "stereonet" / "live" / "out" / "snlive.exe",
+            ROOT / "chip" / "analyser" / "out" / "scope.exe"]
 
 
 def zip_tree(path, entries):

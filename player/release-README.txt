@@ -20,6 +20,13 @@ JSON), Esc closes.
           chippyc.exe --send "{\"cmd\":\"stereonet\",\"planes\":[[60,30]]}"     (opens with data; replies with the plot)
           snlive.exe --tool --out plot.json     (the same, standalone; run it from this folder)
 
+Chip lends you his analyser: right-click him > Use my analyser. A yellow scope takes his place; drag it over anything on
+the screen. Wheel: sampled area (one pixel to the whole lens); Ctrl+wheel: magnification. The screen shows hex/RGB, Lab
+and the Munsell notation; MODE cycles to an L* histogram, an a*b* vectorscope and an L* variogram of the pixels. HOLD
+freezes the image, LOG records a sample, COPY copies one, Enter returns the log as JSON (clipboard from the menu).
+          chippyc.exe --send "{\"cmd\":\"analyser\"}"     (replies with the logged samples)
+          scope.exe     (the same scope on its own; run it from this folder)
+
 The live modes need Direct3D 11. Details: https://github.com/gentropic/chippy/blob/main/player/README.md
 
 On the web, no install: https://gentropic.org/chippy/
