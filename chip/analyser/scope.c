@@ -509,13 +509,22 @@ static void wheel(int delta, int ctrl, int shift) {   /* over the lens or anywhe
     sample_now(); render();
 }
 static HHOOK mouseHook;
+/* Per-monitor DPI awareness for this thread (Chippy itself is DPI-unaware): the scope's window is created per-monitor
+   aware so it draws sharp and captures real pixels; Windows then switches the thread's context for its messages, and the
+   wheel hook (which isn't a window message) switches it by hand. Returns the previous context, or NULL. */
+static HANDLE dpi_pm2(HANDLE ctx) {
+    typedef HANDLE (WINAPI *F)(HANDLE); static F f; static int looked;
+    if (!looked) { f = (F)GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetThreadDpiAwarenessContext"); looked = 1; }
+    return f ? f(ctx ? ctx : (HANDLE)-4) : NULL;
+}
 static LRESULT CALLBACK mouse_ll(int code, WPARAM wp, LPARAM lp) {   /* wheel events reach an unfocused popup unreliably: take them here */
-    if (code == HC_ACTION && wp == WM_MOUSEWHEEL) {
-        MSLLHOOKSTRUCT *m = (MSLLHOOKSTRUCT *)lp; RECT r; GetWindowRect(hwnd, &r);
-        if (PtInRect(&r, m->pt) && shape_d((float)(m->pt.x - r.left), (float)(m->pt.y - r.top)) < 0) {
-            wheel((short)HIWORD(m->mouseData), GetAsyncKeyState(VK_CONTROL) < 0, GetAsyncKeyState(VK_SHIFT) < 0);
-            return 1;   /* ours: don't scroll what's underneath */
-        }
+    if (code == HC_ACTION && wp == WM_MOUSEWHEEL && hwnd) {
+        MSLLHOOKSTRUCT *m = (MSLLHOOKSTRUCT *)lp; RECT r; HANDLE old = dpi_pm2(NULL); int mine;
+        GetWindowRect(hwnd, &r);   /* physical pixels, like the hook's point */
+        mine = PtInRect(&r, m->pt) && shape_d((float)(m->pt.x - r.left), (float)(m->pt.y - r.top)) < 0;
+        if (mine) wheel((short)HIWORD(m->mouseData), GetAsyncKeyState(VK_CONTROL) < 0, GetAsyncKeyState(VK_SHIFT) < 0);
+        if (old) dpi_pm2(old);
+        if (mine) return 1;   /* ours: don't scroll what's underneath */
     }
     return CallNextHookEx(mouseHook, code, wp, lp);
 }
@@ -574,8 +583,13 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
 int scope_active(void) { return hwnd != NULL; }
 /* Show the scope with its bottom-right corner at (right, bottom) (screen pixels), kept on the work area. */
 int scope_open(HINSTANCE hi, int right, int bottom, float scale, ScopeDone done) {
-    static int once; RECT wa; int x, y, i;
+    static int once; RECT wa; int x, y, i; HANDLE old;
     if (hwnd) return 0;
+    old = dpi_pm2(NULL);   /* everything below in real pixels (Chippy's own (right, bottom) are scaled to match) */
+    { typedef UINT (WINAPI *G)(void); G g = (G)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForSystem");
+      HANDLE was = dpi_pm2(old); UINT logical = g ? g() : 96; HDC s0; UINT phys; dpi_pm2(NULL);
+      s0 = GetDC(NULL); phys = GetDeviceCaps(s0, LOGPIXELSX); ReleaseDC(NULL, s0); (void)was;
+      if (logical && phys && logical != phys) { right = MulDiv(right, phys, logical); bottom = MulDiv(bottom, phys, logical); } }
     if (!once) { WNDCLASSW wc = { 0 };
         for (i = 0; i < 256; i++) lin8[i] = s2l(i / 255.f);
         load_lut();
@@ -588,12 +602,13 @@ int scope_open(HINSTANCE hi, int right, int bottom, float scale, ScopeDone done)
     x = right - W; y = bottom - H; if (x < wa.left) x = wa.left; if (y < wa.top) y = wa.top;
     if (x + W > wa.right) x = wa.right - W; if (y + H > wa.bottom) y = wa.bottom - H;
     hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"ChipScope", L"Chip's analyser", WS_POPUP, x, y, W, H, NULL, NULL, hi, NULL);
-    if (!hwnd) return 0;
+    if (!hwnd) { if (old) dpi_pm2(old); return 0; }
     SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
     sample_now(); render();
     ShowWindow(hwnd, SW_SHOWNOACTIVATE); SetForegroundWindow(hwnd);
     SetTimer(hwnd, 1, 33, NULL);
     mouseHook = SetWindowsHookExW(WH_MOUSE_LL, mouse_ll, hi, 0);
+    if (old) dpi_pm2(old);
     return 1;
 }
 #else

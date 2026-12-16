@@ -3032,7 +3032,8 @@ static const char *analyser_start(JV *req, const Pending *pending) {
     GetWindowRect(hwnd, &r);
     if (pending) scopePending = *pending; else scopePending.slot = -1;
     ShowWindow(hwnd, SW_HIDE);   /* he hands it over: the scope takes his place */
-    if (!scope_open(GetModuleHandleW(NULL), r.right, r.bottom, 1.0f, analyser_done)) {
+    /* its size follows Chippy's scale: 1.5 screen pixels per layout unit per scale step (the scope multiplies by the DPI factor) */
+    if (!scope_open(GetModuleHandleW(NULL), r.right, r.bottom, 1.5f * scale / (g_dpi / 96.f), analyser_done)) {
         ShowWindow(hwnd, SW_SHOWNOACTIVATE); scopePending.slot = -1; return "the analyser couldn't open";
     }
     return NULL;
